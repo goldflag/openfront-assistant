@@ -1,0 +1,1491 @@
+// Node smoke test for sam-coverage.user.js — no dependencies.
+// Run: node test.mjs
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+
+const script = readFileSync(new URL("./sam-coverage.user.js", import.meta.url), "utf8");
+
+// --- Tiny fake DOM ---------------------------------------------------------
+class FakeCtx {
+  constructor() {
+    this.strokes = [];
+    this.fills = [];
+    this.fillRects = [];
+    this.texts = [];
+    this.pathArcs = 0;
+    this.pathRects = 0;
+    this._dash = [];
+    this.cleared = 0;
+  }
+  reset() {
+    this.strokes = [];
+    this.fills = [];
+    this.fillRects = [];
+    this.texts = [];
+    this.pathArcs = 0;
+    this.pathRects = 0;
+    this.cleared++;
+  }
+  setTransform() {}
+  clearRect() {
+    this.reset();
+  }
+  beginPath() {
+    this.pathArcs = 0;
+    this.pathRects = 0;
+  }
+  moveTo() {}
+  lineTo() {}
+  arc() {
+    this.pathArcs++;
+  }
+  rect() {
+    this.pathRects++;
+  }
+  fill() {
+    this.fills.push({ rects: this.pathRects, style: this.fillStyle });
+  }
+  stroke() {
+    this.strokes.push({
+      arcs: this.pathArcs,
+      style: this.strokeStyle,
+      width: this.lineWidth,
+      dash: this._dash.slice(),
+    });
+  }
+  fillRect(x, y, w, h) {
+    this.fillRects.push({ x, y, w, h, style: this.fillStyle });
+  }
+  fillText(text, x, y) {
+    this.texts.push({ text, x, y, kind: "fill", style: this.fillStyle });
+  }
+  strokeText(text, x, y) {
+    this.texts.push({ text, x, y, kind: "stroke", style: this.strokeStyle });
+  }
+  setLineDash(d) {
+    this._dash = d;
+  }
+  get totalArcs() {
+    return this.strokes.reduce((n, s) => n + s.arcs, 0);
+  }
+  get totalRects() {
+    return this.fills.reduce((n, f) => n + f.rects, 0);
+  }
+  labels() {
+    return this.texts.filter((t) => t.kind === "fill").map((t) => t.text);
+  }
+  strokesByStyle(prefix) {
+    return this.strokes.filter((s) => String(s.style).startsWith(prefix));
+  }
+}
+
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.style = {};
+    this.dataset = {};
+    this.className = "";
+    this.hidden = false;
+    this.textContent = "";
+    this.id = "";
+    this.listeners = {};
+    this.width = 0;
+    this.height = 0;
+    this._ctx = null;
+  }
+  appendChild(child) {
+    if (child.parentNode && child.parentNode.children) {
+      const i = child.parentNode.children.indexOf(child);
+      if (i >= 0) child.parentNode.children.splice(i, 1);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  attachShadow() {
+    this.shadowRoot = new Shadow();
+    return this.shadowRoot;
+  }
+  getContext(kind) {
+    if (kind !== "2d") return null;
+    if (!this._ctx) this._ctx = new FakeCtx();
+    return this._ctx;
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0 };
+  }
+  get offsetWidth() {
+    return this.className.split(" ").includes("card") ? 150 : 0;
+  }
+  get offsetHeight() {
+    return this.className.split(" ").includes("card") ? 64 : 0;
+  }
+}
+class Shadow {
+  constructor() {
+    this.children = [];
+  }
+  appendChild(child) {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+}
+
+const canvas = new El("canvas");
+const doc = {
+  documentElement: new El("html"),
+  fullscreenElement: null,
+  hidden: false,
+  listeners: {},
+  createElement: (tag) => new El(tag),
+  querySelector: (sel) =>
+    sel === "control-panel" ? panel : sel === "events-display" ? null : null,
+  getElementById: (id) => (id === "webgl-debug-canvas" ? canvas : null),
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  },
+};
+
+// Camera: world (wx, wy) -> screen (100 + 2*wx, 50 + 2*wy)
+const CAM = { ox: 100, oy: 50, scale: 2 };
+const screenToWorld = (sx, sy) => ({
+  x: (sx - CAM.ox) / CAM.scale,
+  y: (sy - CAM.oy) / CAM.scale,
+});
+const worldToScreen = (wx, wy) => ({
+  x: CAM.ox + wx * CAM.scale,
+  y: CAM.oy + wy * CAM.scale,
+});
+
+const storageData = {};
+const win = {
+  innerWidth: 1200,
+  innerHeight: 800,
+  devicePixelRatio: 1,
+  listeners: {},
+  localStorage: {
+    getItem: (k) => (k in storageData ? storageData[k] : null),
+    setItem: (k, v) => {
+      storageData[k] = String(v);
+    },
+  },
+  __webglView: {
+    renderer: { camera: { screenToWorld, worldToScreen } },
+  },
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  },
+};
+
+// --- Fake intent event classes (probed by discoverIntents) ------------------
+class FakeUpgradeIntent {
+  constructor(unitId, unitType, amount = 1) {
+    this.unitId = unitId;
+    this.unitType = unitType;
+    this.amount = amount;
+  }
+}
+class FakeMoveWarshipIntent {
+  constructor(unitIds, tile) {
+    this.unitIds = unitIds;
+    this.tile = tile;
+  }
+}
+class FakeOtherIntent {
+  constructor(a, b) {
+    this.a = a;
+    this.b = b;
+  }
+}
+const emitted = [];
+const bus = {
+  listeners: new Map([
+    [FakeUpgradeIntent, [() => {}]],
+    [FakeOtherIntent, [() => {}]],
+    [FakeMoveWarshipIntent, [() => {}]],
+  ]),
+  emit(e) {
+    emitted.push(e);
+  },
+};
+
+// --- Fake game -------------------------------------------------------------
+const W = 200;
+const players = new Map();
+const friends = new Set([1, 3]);
+function makePlayer(id, name) {
+  const p = {
+    _troops: 0,
+    _tiles: 0,
+    _gold: 0n,
+    _alive: true,
+    _spawned: true,
+    _loc: null,
+    smallID: () => id,
+    displayName: () => name,
+    name: () => name,
+    troops: () => p._troops,
+    numTilesOwned: () => p._tiles,
+    gold: () => p._gold,
+    isAlive: () => p._alive,
+    hasSpawned: () => p._spawned,
+    isPlayer: () => true,
+    nameLocation: () => p._loc,
+  };
+  return p;
+}
+const me = makePlayer(1, "Me");
+me.isFriendly = (other) => friends.has(other.smallID());
+const p2 = makePlayer(2, "Crimson Horde");
+const p3 = makePlayer(3, "Blue Ally");
+const p4 = makePlayer(4, "Green Tribe");
+const p5 = makePlayer(5, "Red Tribe");
+for (const p of [me, p2, p3, p4, p5]) players.set(p.smallID(), p);
+const playerList = [me, p2, p3, p4, p5];
+const nobody = { isPlayer: () => false, smallID: () => 0 };
+
+let myPlayerState = me;
+let ownerOfTile = () => 1; // (x, y) => player id, 0 = unowned
+let isLandAt = () => true; // (x, y) => boolean
+let tick = 100;
+const units = new Map();
+const plans = new Map();
+let nextId = 1;
+
+const game = {
+  ticks: () => tick,
+  width: () => W,
+  height: () => W,
+  config: () => ({
+    samRange: (level) => 150 - 480 / (level + 5),
+    SAMCooldown: () => 90,
+    msPerTick: () => 100,
+    defensePostRange: () => 30,
+    defensePostDefenseBonus: () => 5,
+    nukeMagnitudes: (type) =>
+      type === "Hydrogen Bomb"
+        ? { inner: 80, outer: 100 }
+        : type === "Atom Bomb"
+          ? { inner: 12, outer: 30 }
+          : { inner: 12, outer: 18 },
+    nukeSpeed: (type) => (type === "MIRV" ? 15 : 10),
+  }),
+  unitStates: () => units,
+  myPlayer: () => myPlayerState,
+  players: () => playerList,
+  playerBySmallID: (id) => players.get(id) || nobody,
+  ownerID: (ref) => {
+    const x = ref % W;
+    const y = (ref - x) / W;
+    return ownerOfTile(x, y);
+  },
+  owner: (ref) => {
+    const x = ref % W;
+    const y = (ref - x) / W;
+    return players.get(ownerOfTile(x, y)) || nobody;
+  },
+  isLand: (ref) => isLandAt(ref % W, Math.floor(ref / W)),
+  isOcean: (ref) => !isLandAt(ref % W, Math.floor(ref / W)),
+  motionPlans: () => plans,
+};
+const panel = new El("control-panel");
+panel.game = game;
+panel.uiState = { ghostStructure: null, attackRatio: 0.2 };
+panel.eventBus = bus;
+
+function addUnit(unitType, opts = {}) {
+  const u = {
+    id: opts.id ?? nextId++,
+    unitType,
+    ownerID: opts.ownerID ?? 2,
+    pos: (opts.y ?? 0) * W + (opts.x ?? 0),
+    isActive: opts.active ?? true,
+    underConstruction: opts.building ?? false,
+    level: opts.level ?? 1,
+    missileTimerQueue: opts.queue ?? [],
+    targetTile: opts.targetTile ?? null,
+    waitTicks: opts.waitTicks ?? 0,
+    samUpgradeStartTick: opts.upgrade?.startTick ?? null,
+    samUpgradeStartRange: opts.upgrade?.startRange ?? null,
+    samUpgradeTargetLevel: opts.upgrade?.targetLevel ?? null,
+    samUpgradeDuration: opts.upgrade?.duration ?? null,
+  };
+  units.set(u.id, u);
+  return u;
+}
+function addSam(opts = {}) {
+  return addUnit("SAM Launcher", opts);
+}
+function addNuke(opts = {}) {
+  return addUnit(opts.type ?? "Atom Bomb", {
+    ...opts,
+    targetTile: opts.targetX == null ? null : opts.targetX + opts.targetY * W,
+  });
+}
+function addTransport(opts = {}) {
+  return addUnit("Transport", opts);
+}
+function addWarship(opts = {}) {
+  return addUnit("Warship", { ownerID: 1, ...opts });
+}
+function addTradeShip(opts = {}) {
+  return addUnit("Trade Ship", opts);
+}
+function addSilo(opts = {}) {
+  return addUnit("Missile Silo", { ownerID: 1, ...opts });
+}
+function addPost(opts = {}) {
+  return addUnit("Defense Post", opts);
+}
+function addPort(opts = {}) {
+  return addUnit("Port", opts);
+}
+function addCity(opts = {}) {
+  return addUnit("City", opts);
+}
+function setPlan(unit, { startTick, ticksPerStep, refs }) {
+  plans.set(unit.id, {
+    planId: (plans.get(unit.id)?.planId ?? 0) + 1,
+    startTick,
+    ticksPerStep,
+    path: Uint32Array.from(refs),
+  });
+}
+function ref(x, y) {
+  return x + y * W;
+}
+function resetPlayers() {
+  for (const p of playerList) {
+    p._troops = 0;
+    p._tiles = 0;
+    p._gold = 0n;
+    p._alive = true;
+    p._spawned = true;
+    p._loc = null;
+  }
+  myPlayerState = me;
+  panel.uiState.ghostStructure = null;
+  panel.uiState.attackRatio = 0.2;
+  plans.clear();
+  emitted.length = 0;
+}
+function resetUnits(newTick = 100) {
+  units.clear();
+  tick = newTick;
+  ownerOfTile = () => 1;
+  isLandAt = () => true;
+  resetPlayers();
+}
+
+// --- Load the userscript ---------------------------------------------------
+let rafQueue = [];
+let rafSeq = 0;
+const intervals = [];
+const sandbox = {
+  window: win,
+  document: doc,
+  console,
+  requestAnimationFrame: (cb) => {
+    rafSeq++;
+    rafQueue.push(cb);
+    return rafSeq;
+  },
+  setInterval: (fn) => {
+    intervals.push(fn);
+    return intervals.length;
+  },
+};
+win.window = win;
+win.document = doc;
+vm.createContext(sandbox);
+vm.runInContext(script, sandbox, { filename: "sam-coverage.user.js" });
+
+function flushRaf() {
+  const q = rafQueue;
+  rafQueue = [];
+  for (const cb of q) cb(0);
+}
+function flushFrames(n = 1) {
+  for (let i = 0; i < n; i++) flushRaf();
+}
+function moveTo(sx, sy, extra = {}) {
+  for (const fn of win.listeners.pointermove || []) {
+    fn({ clientX: sx, clientY: sy, shiftKey: false, ...extra });
+  }
+  flushFrames(1);
+}
+function moveToWorld(wx, wy) {
+  const p = worldToScreen(wx, wy);
+  moveTo(p.x, p.y);
+}
+function refresh() {
+  for (const fn of intervals) fn();
+  flushFrames(1);
+}
+function bump() {
+  tick += 1;
+  refresh();
+}
+function leaveWindow() {
+  for (const fn of doc.documentElement.listeners.pointerleave || []) fn({});
+  flushFrames(1);
+}
+function key(code, extra = {}) {
+  const event = {
+    code,
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    repeat: false,
+    target: null,
+    preventDefault() {},
+    stopPropagation() {},
+    ...extra,
+  };
+  for (const fn of win.listeners.keydown || []) fn(event);
+  flushFrames(2);
+}
+function keyUp(code, extra = {}) {
+  const event = {
+    code,
+    preventDefault() {},
+    stopPropagation() {
+      this.stopped = true;
+    },
+    ...extra,
+  };
+  for (const fn of win.listeners.keyup || []) fn(event);
+  flushFrames(1);
+  return event;
+}
+function pressShift() {
+  for (const fn of win.listeners.keydown || []) {
+    fn({
+      key: "Shift",
+      code: "ShiftLeft",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: true,
+      target: null,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+  }
+  flushFrames(1);
+}
+function releaseShift() {
+  keyUp("ShiftLeft", { key: "Shift" });
+  flushFrames(1);
+}
+function findById(id) {
+  const roots = [doc.documentElement];
+  if (doc.fullscreenElement) roots.push(doc.fullscreenElement);
+  for (const root of roots) {
+    const hit = root.children.find((c) => c.id === id);
+    if (hit) return hit;
+  }
+  return null;
+}
+function overlayCtx() {
+  const c = findById("openfront-sam-coverage-overlay");
+  assert.ok(c, "overlay canvas is mounted");
+  return c._ctx;
+}
+function hud() {
+  const host = findById("openfront-sam-coverage");
+  assert.ok(host, "host is mounted");
+  const all = [];
+  (function walk(node) {
+    for (const c of node.children || []) {
+      all.push(c);
+      walk(c);
+    }
+  })(host.shadowRoot);
+  const exact = (cls) => all.find((e) => e.className === cls);
+  const chips = all
+    .filter((e) => e.className.startsWith("chip "))
+    .map((e) => ({
+      side: e.className.slice(5),
+      hidden: e.hidden,
+      text: e.children[1]?.textContent,
+    }));
+  const breakdown = all.find(
+    (e) =>
+      e.className === "row" &&
+      e.children.length === 3 &&
+      e.children[0].className.startsWith("chip"),
+  );
+  const legend = exact("row legend");
+  return {
+    host,
+    visible: host.style.display !== "none",
+    transform: host.style.transform,
+    num: exact("num")?.textContent,
+    numState: exact("num")?.dataset.state,
+    title: exact("title")?.textContent,
+    status: exact("row status"),
+    reload: exact("row reload"),
+    fired: exact("row fired"),
+    incoming: exact("row incoming"),
+    attack: exact("row attack wrap"),
+    coach: exact("row coach wrap"),
+    weak: exact("row weak wrap"),
+    action: exact("row action wrap"),
+    legend,
+    legendSamHidden: legend?.children[0]?.hidden,
+    legendTradeHidden: legend?.children[1]?.hidden,
+    legendLandingHidden: legend?.children[2]?.hidden,
+    breakdown,
+    chips,
+  };
+}
+
+// ===========================================================================
+// 1. Mixed coverage: launchers, sides, missile saturation, reload countdown
+// ===========================================================================
+// Enemy L1 at (60,50): dist 10, range 70 → covers, 1/1 missile ready.
+// Enemy L2 at (50,121): dist 71, range 81.43 → covers, 2/2 ready.
+// Allied L1 at (20,50): dist 30 → covers, reloading (queue [100], L1), 0/1.
+// Self L1 at (50,115): dist 65 → covers, 1/1 ready.
+// Enemy L1 at (50,125): dist 75 > 70 → out of range.
+// Enemy building at (50,50) and inactive ally at (50,50) → ignored.
+resetUnits(100);
+addSam({ x: 60, y: 50, ownerID: 2, level: 1 });
+addSam({ x: 50, y: 121, ownerID: 2, level: 2 });
+addSam({ x: 20, y: 50, ownerID: 3, level: 1, queue: [100] });
+addSam({ x: 50, y: 115, ownerID: 1, level: 1 });
+addSam({ x: 50, y: 125, ownerID: 2, level: 1 });
+addSam({ x: 50, y: 50, ownerID: 4, building: true });
+addSam({ x: 50, y: 50, ownerID: 3, active: false });
+
+leaveWindow();
+moveToWorld(50, 50);
+let h = hud();
+assert.equal(h.visible, true);
+assert.equal(h.num, "4", "four launchers cover the point");
+assert.equal(h.title, "SAMs covering");
+assert.equal(h.numState, "enemy");
+assert.equal(h.breakdown.hidden, false);
+assert.deepEqual(
+  h.chips.map((c) => [c.side, c.hidden, c.text]),
+  [
+    ["enemy", false, "2 enemy"],
+    ["allied", false, "1 allied"],
+    ["self", false, "1 yours"],
+  ],
+);
+assert.equal(h.status.hidden, false);
+assert.equal(h.status.textContent, "4 of 5 missiles ready");
+assert.equal(h.status.dataset.state, "partial");
+assert.equal(h.reload.hidden, false);
+assert.equal(h.reload.textContent, "next reload in 9.0s");
+assert.equal(h.fired.hidden, false, "the ally SAM's queue [100] means it just fired");
+assert.equal(h.fired.textContent, "A covering SAM just fired · nuke in the air");
+assert.equal(h.incoming.hidden, true);
+assert.equal(h.attack.hidden, true);
+assert.equal(h.coach.hidden, true);
+assert.equal(h.weak.hidden, true);
+assert.equal(h.legend.hidden, true, "legend hidden while no overlay mode is on");
+
+// Stationary cursor: reloads finish → interval refresh updates the badge.
+units.forEach((u) => (u.missileTimerQueue.length = 0));
+bump();
+h = hud();
+assert.equal(h.status.textContent, "all 5 missiles ready");
+assert.equal(h.status.dataset.state, "ok");
+assert.equal(h.reload.hidden, true);
+assert.equal(h.fired.hidden, true, "launch alert clears after ~1 s");
+
+// Far corner → zero coverage, all rows hidden.
+moveToWorld(0, 200);
+h = hud();
+assert.equal(h.num, "0");
+assert.equal(h.numState, "none");
+assert.equal(h.title, "SAMs covering");
+assert.equal(h.breakdown.hidden, true);
+assert.equal(h.status.hidden, true);
+assert.equal(h.reload.hidden, true);
+
+// ===========================================================================
+// 2. Partially reloaded multi-missile launcher: saturation + countdown
+// ===========================================================================
+resetUnits(500);
+addSam({ x: 60, y: 50, ownerID: 2, level: 2, queue: [495] });
+moveToWorld(50, 50);
+h = hud();
+assert.equal(h.num, "1");
+assert.equal(h.title, "SAM covering");
+assert.equal(h.status.textContent, "1 of 2 missiles ready");
+assert.equal(h.status.dataset.state, "partial");
+// queue[0] 495 + cooldown 90 = 585; tick 500 → 85 ticks = 8.5s
+assert.equal(h.reload.textContent, "next reload in 8.5s");
+
+// Both slots busy → 0 ready, wording switches to "next missile ready".
+units.clear();
+addSam({ x: 60, y: 50, ownerID: 2, level: 2, queue: [500, 500] });
+tick = 505;
+moveToWorld(50, 50);
+h = hud();
+assert.equal(h.status.textContent, "0 of 2 missiles ready");
+assert.equal(h.reload.textContent, "next missile ready in 8.5s");
+
+// Overdue reload (queue front older than cooldown) clamps to 0.0s.
+units.clear();
+addSam({ x: 60, y: 50, ownerID: 2, level: 1, queue: [0] });
+tick = 500;
+moveToWorld(50, 50);
+h = hud();
+assert.equal(h.reload.textContent, "next missile ready in 0.0s");
+assert.equal(h.fired.hidden, true, "a launch 500 ticks ago is not 'just fired'");
+
+// ===========================================================================
+// 2b. Upgrading SAM: growing radius + upgrade timer label above it
+// ===========================================================================
+resetUnits(550);
+ownerOfTile = () => 1;
+addSam({
+  x: 50,
+  y: 123, // 73 tiles from (50,50); out of range for L1 (70), in range once upgraded
+  ownerID: 2,
+  level: 1,
+  upgrade: { startTick: 550, startRange: 70, targetLevel: 2, duration: 1000 },
+});
+moveToWorld(50, 50);
+assert.equal(hud().num, "0", "L1 range 70 does not reach 73 at upgrade start");
+tick = 1000; // halfway: 70 + (81.43 - 70) * 0.45 = 75.14 → covers 73
+refresh();
+flushFrames(2);
+h = hud();
+assert.equal(h.num, "1", "radius grows during the upgrade");
+const ctx2 = overlayCtx();
+assert.ok(ctx2.labels().includes("L1→L2 55.0s"), "upgrade timer label shows remaining time");
+// Target reached at elapsed === duration: 81.43 covers 78 tiles, no timer.
+units.forEach((u) => (u.pos = 50 + 78 * W + 50));
+tick = 1550;
+refresh();
+flushFrames(2);
+assert.equal(hud().num, "1", "completed upgrade reaches the level-2 range");
+assert.equal(overlayCtx().labels().includes("L1→L2 55.0s"), false, "timer label gone once upgraded");
+
+// ===========================================================================
+// 3. Incoming nuke check
+// ===========================================================================
+resetUnits(1000);
+// Tiles with y >= 50 are mine (player 1); y < 50 is enemy (player 2).
+ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
+moveToWorld(50, 50);
+assert.equal(hud().incoming.hidden, true, "no nukes in flight → hidden");
+
+// Enemy SAM + own ready SAM + ally ready SAM around my tile (50,60).
+addSam({ x: 55, y: 65, ownerID: 2, level: 1 }); // enemy, irrelevant for defense
+addSam({ x: 60, y: 60, ownerID: 1, level: 1 }); // own, ready
+addSam({ x: 40, y: 60, ownerID: 3, level: 1 }); // ally, ready
+addNuke({ ownerID: 2, targetX: 50, targetY: 60 });
+tick = 1001;
+refresh();
+h = hud();
+assert.equal(h.incoming.hidden, false);
+assert.equal(h.incoming.textContent, "Incoming: 1 nuke · covered");
+assert.equal(h.incoming.dataset.state, "ok");
+
+// Own SAM reloading, ally out of range → covered but reloading.
+units.forEach((u) => {
+  if (u.unitType === "SAM Launcher" && u.ownerID === 1) u.missileTimerQueue = [1001];
+});
+const allySam = [...units.values()].find((u) => u.unitType === "SAM Launcher" && u.ownerID === 3);
+allySam.pos = 5 + 5 * W; // (5,5): 71.1 tiles from (50,60) → out of range
+tick = 1002;
+refresh();
+h = hud();
+assert.equal(h.incoming.textContent, "Incoming: 1 nuke · covered, reloading");
+assert.equal(h.incoming.dataset.state, "partial");
+
+// No friendly SAM covers the landing tile → no SAM cover.
+allySam.isActive = false;
+const ownSam = [...units.values()].find((u) => u.unitType === "SAM Launcher" && u.ownerID === 1);
+ownSam.pos = 190 + 190 * W; // (190,190), far away
+tick = 1003;
+refresh();
+h = hud();
+assert.equal(h.incoming.textContent, "Incoming: 1 nuke · no SAM cover");
+assert.equal(h.incoming.dataset.state, "danger");
+
+// Mixed: one nuke covered & ready, one covered but reloading.
+resetUnits(2000);
+ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
+addSam({ x: 60, y: 60, ownerID: 1, level: 1 }); // ready, covers my tile (50,60)
+addSam({ x: 130, y: 20, ownerID: 1, level: 1 }); // covers enemy tile (130,30), not (50,60)
+addNuke({ ownerID: 2, targetX: 50, targetY: 60 }); // lands on me → incoming
+addNuke({ ownerID: 2, targetX: 130, targetY: 30 }); // enemy tile but under my SAM → incoming
+moveToWorld(50, 50);
+h = hud();
+assert.equal(h.incoming.textContent, "Incoming: 2 nukes · covered");
+assert.equal(h.incoming.dataset.state, "ok");
+
+const second = [...units.values()].find(
+  (u) => u.unitType === "SAM Launcher" && u.pos === 130 + 20 * W,
+);
+second.missileTimerQueue = [2000];
+tick = 2001;
+refresh();
+h = hud();
+assert.equal(h.incoming.textContent, "Incoming: 2 nukes · 1 of 2 covered now");
+assert.equal(h.incoming.dataset.state, "partial");
+
+// Filters: friendly-launched, waiting, inactive, and far enemy nukes ignored.
+addNuke({ ownerID: 3, targetX: 50, targetY: 60 }); // ally's nuke → friendly
+addNuke({ ownerID: 2, targetX: 50, targetY: 60, waitTicks: 4 }); // still at the silo
+addNuke({ ownerID: 2, targetX: 50, targetY: 60, active: false }); // dead
+addNuke({ ownerID: 4, targetX: 10, targetY: 10 }); // enemy land, no friendly SAM
+tick = 2002;
+refresh();
+h = hud();
+assert.equal(h.incoming.textContent, "Incoming: 2 nukes · 1 of 2 covered now");
+
+// A MIRV carrier counts as one incoming nuke.
+resetUnits(2100);
+ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
+addNuke({ ownerID: 2, type: "MIRV", targetX: 50, targetY: 60 });
+moveToWorld(50, 50);
+h = hud();
+assert.equal(h.incoming.textContent, "Incoming: 1 nuke · no SAM cover");
+
+// Spectating: no incoming row.
+myPlayerState = null;
+tick = 2101;
+refresh();
+assert.equal(hud().incoming.hidden, true);
+myPlayerState = me;
+
+// ===========================================================================
+// 4. Overlay: enemy rings + SAM heatmap + hotkeys
+// ===========================================================================
+resetUnits(3000);
+ownerOfTile = () => 1;
+addSam({ x: 60, y: 50, ownerID: 2, level: 1 }); // enemy, ready
+addSam({ x: 150, y: 150, ownerID: 2, level: 2, queue: [3000, 3000] }); // enemy, reloading
+addSam({ x: 50, y: 60, ownerID: 1, level: 1 }); // own
+addSam({ x: 30, y: 50, ownerID: 3, level: 1 }); // ally
+
+leaveWindow();
+tick = 3001;
+flushFrames(3);
+let ctx = overlayCtx();
+assert.equal(ctx.totalArcs, 2, "rings are drawn for enemy SAMs only");
+assert.equal(ctx.totalRects, 0, "no heatmap while heatmap is off");
+const solid = ctx.strokes.find((s) => s.arcs === 1 && s.dash.length === 0);
+const dashed = ctx.strokes.find((s) => s.arcs === 1 && s.dash.length > 0);
+assert.ok(solid, "ready enemy SAM gets a solid ring");
+assert.ok(dashed, "reloading enemy SAM gets a dashed ring");
+assert.equal(solid.width, 1.25);
+assert.equal(dashed.width, 1.25);
+
+// Hovering inside an enemy ring highlights it (bold solid stroke).
+moveToWorld(65, 52);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.totalArcs, 2);
+const active = ctx.strokes.find((s) => s.width === 2.25);
+assert.ok(active, "the enemy ring containing the cursor is highlighted");
+assert.equal(active.arcs, 1);
+assert.equal(active.dash.length, 0);
+
+// Alt+H turns the heatmap on → grid cells are filled, legend appears.
+assert.equal(hud().legend.hidden, true);
+key("KeyH");
+assert.equal(storageData["samCoverage.heatmap"], "1");
+h = hud();
+assert.equal(h.legend.hidden, false, "legend shows while heatmap is on");
+assert.equal(h.legendSamHidden, false);
+assert.equal(h.legendTradeHidden, true);
+flushFrames(2);
+ctx = overlayCtx();
+assert.ok(ctx.totalRects > 0, "heatmap cells are drawn");
+assert.ok(ctx.fills.length >= 2, "overlapping rings produce more than one density bucket");
+assert.ok(ctx.totalArcs > 0, "rings still drawn while heatmap is on");
+
+// Alt+R turns the rings off; heatmap stays.
+key("KeyR");
+assert.equal(storageData["samCoverage.rings"], "0");
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.totalArcs, 0, "rings hidden after Alt+R");
+assert.ok(ctx.totalRects > 0, "heatmap remains after rings are turned off");
+
+// Alt+H turns the heatmap off → overlay is cleared and stays empty.
+key("KeyH");
+assert.equal(storageData["samCoverage.heatmap"], "0");
+assert.equal(hud().legend.hidden, true);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.totalRects, 0);
+assert.equal(ctx.totalArcs, 0);
+
+// Alt+R turns the rings back on.
+key("KeyR");
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.totalArcs, 2);
+
+// Hotkeys are ignored while typing, and when extra modifiers are held.
+key("KeyH", { target: { tagName: "INPUT" } });
+flushFrames(2);
+assert.equal(overlayCtx().totalRects, 0, "Alt+H in a text field leaves the heatmap off");
+key("KeyH", { shiftKey: true });
+flushFrames(2);
+assert.equal(overlayCtx().totalRects, 0, "Alt+Shift+H is not a toggle");
+
+// The keyup of a consumed hotkey is swallowed too.
+key("KeyH");
+assert.equal(storageData["samCoverage.heatmap"], "1");
+const swallowed = keyUp("KeyH");
+assert.equal(swallowed.stopped, true, "keyup of a consumed hotkey is swallowed");
+key("KeyH");
+assert.equal(storageData["samCoverage.heatmap"], "0");
+
+// ===========================================================================
+// 5. Badge placement, lifecycle, fullscreen
+// ===========================================================================
+resetUnits(4000);
+addSam({ x: 60, y: 50, ownerID: 2, level: 1 }); // enemy, ready
+addSam({ x: 150, y: 150, ownerID: 2, level: 2 }); // enemy, ready
+moveTo(1190, 790);
+h = hud();
+assert.equal(h.visible, true);
+assert.equal(
+  h.transform,
+  "translate3d(1022px, 706px, 0)",
+  "badge flips left and above the cursor near the viewport edges",
+);
+
+// Pointer leaving the window hides the badge (rings keep drawing).
+leaveWindow();
+assert.equal(hud().visible, false, "badge hidden after the pointer leaves");
+flushFrames(2);
+assert.equal(overlayCtx().totalArcs, 2, "rings stay visible with no cursor");
+
+// No game → badge hidden and overlay cleared.
+panel.game = null;
+moveTo(200, 150);
+assert.equal(hud().visible, false, "badge hidden when no game is running");
+flushFrames(2);
+assert.equal(overlayCtx().totalArcs, 0, "overlay cleared when no game is running");
+assert.equal(overlayCtx().totalRects, 0);
+panel.game = game;
+moveToWorld(50, 50);
+assert.equal(hud().visible, true);
+flushFrames(2);
+assert.ok(overlayCtx().totalArcs > 0);
+
+// Fullscreen: both the badge and the overlay move into the fullscreen element.
+const fsEl = new El("div");
+doc.fullscreenElement = fsEl;
+for (const fn of doc.listeners.fullscreenchange || []) fn({});
+assert.equal(hud().host.parentNode, fsEl);
+assert.equal(findById("openfront-sam-coverage-overlay").parentNode, fsEl);
+doc.fullscreenElement = null;
+for (const fn of doc.listeners.fullscreenchange || []) fn({});
+
+// ===========================================================================
+// 6. Attack success estimate
+// ===========================================================================
+resetUnits(5000);
+// Left of x=100 is mine, right is enemy (player 2).
+ownerOfTile = (x) => (x < 100 ? 1 : 2);
+me._troops = 100000;
+me._loc = { x: 50, y: 60 };
+p2._troops = 10000;
+p2._tiles = 300;
+moveToWorld(110, 60); // enemy tile
+h = hud();
+assert.equal(h.attack.hidden, false);
+assert.equal(h.attack.textContent, "Attack: likely win · 20% (~20.0k) vs ~10.0k def");
+assert.equal(h.attack.dataset.state, "ok");
+
+// Lower attack ratio → risky, tells you the ratio you need.
+panel.uiState.attackRatio = 0.05;
+moveToWorld(110, 60);
+h = hud();
+assert.equal(h.attack.textContent, "Attack: risky · need ~11% vs ~10.0k def");
+assert.equal(h.attack.dataset.state, "danger");
+
+// "Close fight" band: sending 8k vs need 11k → 8000 >= 7700.
+panel.uiState.attackRatio = 0.08;
+moveToWorld(110, 60);
+h = hud();
+assert.equal(h.attack.textContent, "Attack: close fight · need ~11% vs ~10.0k def");
+assert.equal(h.attack.dataset.state, "partial");
+
+// A defender defense post near the hovered tile multiplies effective defense.
+panel.uiState.attackRatio = 0.2;
+addPost({ x: 115, y: 60, ownerID: 2 });
+bump();
+moveToWorld(110, 60);
+h = hud();
+assert.match(h.attack.textContent, /^Attack: risky · need ~\d+% vs ~[0-9.]+k def \(posts\)$/);
+assert.equal(h.attack.dataset.state, "danger");
+
+// Own tile and allied tile show no attack estimate.
+moveToWorld(50, 60);
+assert.equal(hud().attack.hidden, true);
+ownerOfTile = (x) => (x < 100 ? 1 : x < 120 ? 3 : 2);
+moveToWorld(110, 60); // owner 3 = ally
+assert.equal(hud().attack.hidden, true);
+
+// ===========================================================================
+// 7. Weakest nearby target + markers
+// ===========================================================================
+resetUnits(6000);
+ownerOfTile = () => 1;
+me._troops = 100000;
+me._loc = { x: 50, y: 60 };
+p2._troops = 50000;
+p2._tiles = 500;
+p2._loc = { x: 170, y: 60 };
+p3._troops = 100;
+p3._tiles = 50;
+p3._loc = { x: 40, y: 60 }; // ally → excluded
+p4._troops = 8000;
+p4._tiles = 120;
+p4._loc = { x: 80, y: 60 };
+p5._troops = 30000;
+p5._tiles = 400;
+p5._loc = { x: 140, y: 60 };
+addPost({ x: 138, y: 60, ownerID: 5 });
+addPost({ x: 142, y: 62, ownerID: 5 });
+addTradeShip({ x: 190, y: 190, ownerID: 4 }); // out of map? (190,190) is in map; unrelated
+
+moveToWorld(50, 60); // my tile, no attack/coach rows
+flushFrames(2);
+h = hud();
+assert.equal(h.weak.hidden, false);
+assert.equal(h.weak.textContent, "Weak: Green Tribe · 8.00k trp · 120 tiles · 30t away");
+
+// Overlay markers for the top 3 (all three are on-screen at this zoom).
+ctx = overlayCtx();
+const labels = ctx.labels();
+assert.ok(labels.includes("#1 Green Tribe · 8.00k · 30t"), "weak target #1 labelled");
+assert.ok(labels.includes("#2 Crimson Horde · 50.0k · 120t"), "weak target #2 labelled");
+assert.ok(labels.includes("#3 Red Tribe · 30.0k · 90t"), "weak target #3 labelled");
+assert.equal(labels.filter((t) => t.includes("Blue Ally")).length, 0, "allies are not weak targets");
+const weakRings = ctx.strokesByStyle("rgba(255, 209, 102, 0.9)").filter((s) => s.dash.length > 0);
+assert.equal(weakRings.length, 3, "three dashed gold rings mark the targets");
+assert.equal(weakRings.reduce((n, s) => n + s.arcs, 0), 3);
+assert.equal(hud().legend.hidden, true, "weak markers don't force a legend");
+
+// Alt+W hides the markers; the badge row stays.
+key("KeyW");
+assert.equal(storageData["samCoverage.weakMarkers"], "0");
+ctx = overlayCtx();
+assert.equal(
+  ctx.labels().filter((t) => t.startsWith("#")).length,
+  0,
+  "no weak markers after Alt+W",
+);
+assert.equal(hud().weak.hidden, false, "badge weak row still shown");
+key("KeyW");
+flushFrames(2);
+assert.equal(storageData["samCoverage.weakMarkers"], "1");
+assert.ok(overlayCtx().labels().includes("#1 Green Tribe · 8.00k · 30t"));
+
+// ===========================================================================
+// 8. Placement coach
+// ===========================================================================
+resetUnits(7000);
+// x < 60 is mine, 60..79 is enemy player 2, 80+ is ally player 3.
+ownerOfTile = (x) => (x < 60 ? 1 : x < 80 ? 2 : 3);
+me._loc = { x: 30, y: 60 };
+me._troops = 0; // keep the attack row out of these checks
+moveToWorld(20.5, 60.5); // my tile (20,60)
+
+// --- SAM Launcher ----------------------------------------------------------
+panel.uiState.ghostStructure = "SAM Launcher";
+moveToWorld(20.5, 60.5);
+flushFrames(2);
+h = hud();
+assert.equal(h.coach.hidden, false);
+assert.match(h.coach.textContent, /^SAM: \+[0-9.]+k new area$/);
+assert.equal(h.coach.dataset.state, "info");
+ctx = overlayCtx();
+const ghostFill = ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.25)");
+assert.ok(ghostFill && ghostFill.rects > 0, "marginal SAM coverage is shaded");
+const ghostRing = ctx.strokes.find((s) => s.style === "rgba(126, 231, 135, 0.8)");
+assert.ok(ghostRing && ghostRing.dash.length === 2, "candidate SAM circle is outlined dashed");
+
+// Own silo inside the circle that is not yet under SAM cover → counted.
+addSilo({ x: 25, y: 65, ownerID: 1 });
+bump();
+moveToWorld(20.5, 60.5);
+h = hud();
+assert.match(h.coach.textContent, /^SAM: \+[0-9.]+k new area · covers 1 structure$/);
+
+// Existing friendly SAM on the same tile → fully overlapped, no gain.
+addSam({ x: 20, y: 60, ownerID: 1 });
+bump();
+moveToWorld(20.5, 60.5);
+flushFrames(2);
+h = hud();
+assert.equal(h.coach.textContent, "SAM: fully overlapped — no gain");
+assert.equal(h.coach.dataset.state, "warn");
+ctx = overlayCtx();
+assert.equal(
+  ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.25)"),
+  undefined,
+  "no green fill when the circle adds nothing",
+);
+assert.ok(ctx.strokes.some((s) => s.style === "rgba(126, 231, 135, 0.8)"));
+
+// --- Defense Post ----------------------------------------------------------
+units.clear();
+panel.uiState.ghostStructure = "Defense Post";
+tick = 7100;
+moveToWorld(58.5, 60.5); // tile (58,60), 2 tiles from my border at x=59/60
+h = hud();
+assert.match(h.coach.textContent, /^Post: \+[0-9.]+ frontier tiles defended$/);
+assert.equal(h.coach.dataset.state, "ok");
+// Existing post covering the whole disc → nothing new to defend.
+addPost({ x: 59, y: 60, ownerID: 1 });
+bump();
+moveToWorld(58.5, 60.5);
+h = hud();
+assert.equal(h.coach.textContent, "Post: no uncovered frontier in range");
+assert.equal(h.coach.dataset.state, "warn");
+
+// --- Missile Silo ----------------------------------------------------------
+units.clear();
+panel.uiState.ghostStructure = "Missile Silo";
+tick = 7200;
+moveToWorld(30.5, 60.5); // my tile (30,60)
+h = hud();
+assert.match(h.coach.textContent, /^Silo: NOT under SAM cover · enemy ~\d+ tiles$/);
+assert.equal(h.coach.dataset.state, "warn");
+addSam({ x: 35, y: 60, ownerID: 1, level: 1 }); // covers (30,60)
+bump();
+moveToWorld(30.5, 60.5);
+h = hud();
+assert.match(h.coach.textContent, /^Silo: under 1 friendly SAM · enemy ~\d+ tiles$/);
+assert.equal(h.coach.dataset.state, "ok");
+
+// --- Port ------------------------------------------------------------------
+units.clear();
+panel.uiState.ghostStructure = "Port";
+tick = 7300;
+addPort({ x: 45, y: 65, ownerID: 2 });
+addPort({ x: 150, y: 150, ownerID: 2 }); // too far
+addTradeShip({ x: 42, y: 62, ownerID: 2 }); // within 60
+addTradeShip({ x: 100, y: 100, ownerID: 1 }); // farther than 60
+moveToWorld(40.5, 60.5);
+h = hud();
+assert.equal(h.coach.textContent, "Port: 1 trade ships within 60 · 1 foreign ports within 100");
+assert.equal(h.coach.dataset.state, "info");
+
+// --- City / Factory --------------------------------------------------------
+panel.uiState.ghostStructure = "City";
+moveToWorld(20.5, 60.5);
+h = hud();
+assert.equal(h.coach.textContent, "City: ~40 tiles from border");
+assert.equal(h.coach.dataset.state, "ok");
+moveToWorld(58.5, 60.5);
+h = hud();
+assert.equal(h.coach.textContent, "City: ~2 tiles from border");
+assert.equal(h.coach.dataset.state, "warn");
+panel.uiState.ghostStructure = "Factory";
+moveToWorld(58.5, 60.5);
+h = hud();
+assert.equal(h.coach.textContent, "Factory: ~2 tiles from border");
+assert.equal(h.coach.dataset.state, "warn");
+
+// --- Transport landing check -----------------------------------------------
+units.clear();
+tick = 7350;
+panel.uiState.ghostStructure = "Transport";
+moveToWorld(70.5, 60.5); // enemy tile (70,60)
+h = hud();
+assert.equal(h.coach.textContent, "Landing: 0 enemy SAMs · 0 defense posts");
+assert.equal(h.coach.dataset.state, "ok");
+addSam({ x: 72, y: 62, ownerID: 2, level: 1 }); // covers (70,60)
+addPost({ x: 71, y: 60, ownerID: 2 }); // within 30 of (70,60)
+bump();
+moveToWorld(70.5, 60.5);
+h = hud();
+assert.equal(h.coach.textContent, "Landing: 1 enemy SAM · 1 defense post");
+assert.equal(h.coach.dataset.state, "warn");
+
+// --- Nuke blast estimator --------------------------------------------------
+units.clear();
+tick = 7400;
+panel.uiState.ghostStructure = "Atom Bomb";
+moveToWorld(70.5, 60.5); // enemy tile (70,60), 10 from my border, radius 30
+h = hud();
+assert.match(h.coach.textContent, /^Nuke \(r30\): ~[0-9.]+k? enemy · ~[0-9.]+k? yours in blast$/);
+assert.equal(h.coach.dataset.state, "ok");
+// Close to the border the blast is mostly mine → warn.
+moveToWorld(62.5, 60.5);
+h = hud();
+assert.match(h.coach.textContent, /^Nuke \(r30\): .*yours in blast$/);
+assert.equal(h.coach.dataset.state, "warn");
+panel.uiState.ghostStructure = "Hydrogen Bomb";
+moveToWorld(70.5, 60.5);
+h = hud();
+assert.match(h.coach.textContent, /^Nuke \(r100\): /);
+
+// --- No coach for other ghosts / when no ghost is active -------------------
+panel.uiState.ghostStructure = "MIRV";
+moveToWorld(70.5, 60.5);
+assert.equal(hud().coach.hidden, true);
+panel.uiState.ghostStructure = "Warship";
+moveToWorld(70.5, 60.5);
+assert.equal(hud().coach.hidden, true);
+panel.uiState.ghostStructure = null;
+moveToWorld(70.5, 60.5);
+flushFrames(2);
+assert.equal(hud().coach.hidden, true);
+ctx = overlayCtx();
+assert.equal(ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.25)"), undefined);
+
+// ===========================================================================
+// 9. Trade-traffic heat + enemy trade-ship rings
+// ===========================================================================
+resetUnits(8000);
+ownerOfTile = () => 1;
+me._loc = { x: 50, y: 60 };
+addTradeShip({ x: 100, y: 100, ownerID: 2 });
+addTradeShip({ x: 102, y: 101, ownerID: 2 });
+addTradeShip({ x: 104, y: 99, ownerID: 2 });
+addTradeShip({ x: 190, y: 190, ownerID: 2 });
+addTradeShip({ x: 120, y: 100, ownerID: 1 }); // mine
+addTradeShip({ x: 122, y: 100, ownerID: 3 }); // ally
+moveToWorld(50, 60);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.fillRects.length, 0, "no trade heat while Alt+T mode is off");
+
+key("KeyT");
+assert.equal(storageData["samCoverage.tradeHeat"], "1");
+h = hud();
+assert.equal(h.legend.hidden, false);
+assert.equal(h.legendSamHidden, true);
+assert.equal(h.legendTradeHidden, false);
+flushFrames(2);
+ctx = overlayCtx();
+const goldCells = ctx.fillRects.filter((f) => String(f.style).startsWith("rgba(255, 190, 70"));
+assert.ok(goldCells.length > 0, "trade heat cells are drawn");
+const shipRings = ctx.strokesByStyle("rgba(255, 209, 102, 0.9)").find((s) => s.dash.length > 0 && s.dash[0] === 3);
+assert.ok(shipRings && shipRings.arcs === 4, "4 hostile trade ships are ringed (own + ally excluded)");
+
+key("KeyT");
+assert.equal(storageData["samCoverage.tradeHeat"], "0");
+assert.equal(hud().legend.hidden, true);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.fillRects.length, 0);
+assert.equal(ctx.strokesByStyle("rgba(255, 209, 102, 0.9)").length, 0);
+
+// ===========================================================================
+// 9b. Safe landing-zone overlay (Alt+L)
+// ===========================================================================
+resetUnits(8500);
+// Rows 0..48 are enemy land (player 2), rows 49..59 are ocean (unowned),
+// rows 60+ are my land (player 1).
+ownerOfTile = (x, y) => (y < 49 ? 2 : y < 60 ? 0 : 1);
+isLandAt = (x, y) => y < 49 || y >= 60;
+me._loc = { x: 50, y: 70 };
+moveToWorld(50, 70);
+flushFrames(2);
+assert.equal(overlayCtx().fills.filter((f) => f.style === "rgba(86, 211, 100, 0.32)").length, 0);
+
+key("KeyL");
+assert.equal(storageData["samCoverage.landingZones"], "1");
+h = hud();
+assert.equal(h.legend.hidden, false);
+assert.equal(h.legendSamHidden, true);
+assert.equal(h.legendTradeHidden, true);
+assert.equal(h.legendLandingHidden, false);
+flushFrames(2);
+ctx = overlayCtx();
+const safeCells = ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.32)");
+assert.ok(safeCells && safeCells.rects > 0, "undefended enemy coast is shaded green");
+assert.equal(
+  ctx.fills.find((f) => f.style === "rgba(255, 92, 92, 0.34)"),
+  undefined,
+  "no red cells without enemy SAMs or posts",
+);
+
+// An enemy SAM covering part of the coast turns those cells red.
+addSam({ x: 100, y: 30, ownerID: 2, level: 1 });
+bump();
+moveToWorld(50, 70);
+flushFrames(2);
+ctx = overlayCtx();
+const riskyCells = ctx.fills.find((f) => f.style === "rgba(255, 92, 92, 0.34)");
+assert.ok(riskyCells && riskyCells.rects > 0, "SAM-covered coast is shaded red");
+assert.ok(
+  ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.32)")?.rects > 0,
+  "uncovered coast stays green",
+);
+
+// My own coast is not part of the enemy landing overlay.
+key("KeyL");
+assert.equal(storageData["samCoverage.landingZones"], "0");
+assert.equal(hud().legend.hidden, true);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.32)"), undefined);
+assert.equal(ctx.fills.find((f) => f.style === "rgba(255, 92, 92, 0.34)"), undefined);
+
+// ===========================================================================
+// 10. Hotkey: send warships to intercept the hovered enemy transport
+// ===========================================================================
+resetUnits(9000);
+ownerOfTile = () => 1;
+const transport = addTransport({ x: 50, y: 50, ownerID: 2 });
+setPlan(transport, {
+  startTick: 9000,
+  ticksPerStep: 10,
+  refs: Array.from({ length: 20 }, (_, i) => ref(50 + i, 50)),
+});
+const wFar = addWarship({ x: 100, y: 50 });
+const wNearA = addWarship({ x: 40, y: 50 });
+const wNearB = addWarship({ x: 60, y: 52 });
+addWarship({ x: 30, y: 30, ownerID: 2 }); // enemy warship, ignored
+
+moveToWorld(50, 50);
+flushFrames(2);
+ctx = overlayCtx();
+let hoverStroke = ctx.strokes.find((s) => s.style === "rgba(90, 200, 255, 0.95)" && s.width === 2);
+assert.ok(hoverStroke && hoverStroke.arcs === 1, "hovered transport gets a cyan ring");
+assert.ok(ctx.labels().includes("Alt+X intercept"));
+
+emitted.length = 0;
+key("KeyX");
+assert.equal(emitted.length, 1, "one move intent emitted");
+assert.ok(emitted[0] instanceof FakeMoveWarshipIntent);
+assert.deepEqual([...emitted[0].unitIds].sort(), [wNearA.id, wNearB.id].sort(), "two nearest warships picked");
+// Plan: 10 ticks per step, 40 ticks ahead → index 4 → tile (54,50).
+assert.equal(emitted[0].tile, ref(54, 50), "aims 40 ticks ahead along the transport path");
+h = hud();
+assert.equal(h.action.hidden, false);
+assert.equal(h.action.textContent, "Sent 2 warships to intercept · boat there in ~4.0s");
+assert.equal(h.action.dataset.state, "ok");
+flushFrames(2);
+ctx = overlayCtx();
+assert.ok(ctx.labels().includes("intercept"), "intercept point is marked on the map");
+
+// Marker and message expire with game ticks (35 ticks later).
+tick = 9036;
+refresh();
+flushFrames(2);
+h = hud();
+assert.equal(h.action.hidden, true);
+ctx = overlayCtx();
+assert.equal(ctx.labels().includes("intercept"), false, "intercept marker expires");
+
+// No transport under the cursor.
+moveToWorld(10, 10);
+emitted.length = 0;
+key("KeyX");
+assert.equal(emitted.length, 0);
+h = hud();
+assert.equal(h.action.textContent, "Intercept: no enemy transport under cursor");
+assert.equal(h.action.dataset.state, "warn");
+
+// No warships available.
+resetUnits(9100);
+addTransport({ x: 50, y: 50, ownerID: 2, targetTile: ref(70, 50) });
+moveToWorld(50, 50);
+key("KeyX");
+h = hud();
+assert.equal(h.action.textContent, "Intercept: no warships available");
+assert.equal(emitted.length, 0);
+
+// Transport without a motion plan: fall back to its landing tile.
+resetUnits(9200);
+const t2 = addTransport({ x: 50, y: 50, ownerID: 2, targetTile: ref(70, 50) });
+const w1 = addWarship({ x: 40, y: 50 });
+moveToWorld(50, 50);
+key("KeyX");
+assert.equal(emitted.length, 1);
+assert.equal(emitted[0].tile, ref(70, 50), "falls back to the transport's landing tile");
+assert.deepEqual([...emitted[0].unitIds], [w1.id]);
+h = hud();
+assert.match(h.action.textContent, /^Sent 1 warship to intercept · boat there in ~4\.0s$/);
+
+// ===========================================================================
+// 11. Hotkey: mega-silo bulk upgrade (+ up to 50 levels per press)
+// ===========================================================================
+resetUnits(10000);
+ownerOfTile = () => 1;
+me._gold = 120000000n; // 120M
+const mySilo = addSilo({ x: 30, y: 60, ownerID: 1, level: 50 });
+addSilo({ x: 90, y: 60, ownerID: 1, level: 10 });
+moveToWorld(30, 60);
+key("KeyU");
+assert.equal(emitted.length, 1);
+assert.ok(emitted[0] instanceof FakeUpgradeIntent);
+assert.equal(emitted[0].unitId, mySilo.id);
+assert.equal(emitted[0].unitType, "Missile Silo");
+assert.equal(emitted[0].amount, 50, "capped at MAX_UPGRADE_AMOUNT per press");
+h = hud();
+assert.equal(h.action.textContent, "Silo +50 levels (-50.00M gold)");
+assert.equal(h.action.dataset.state, "ok");
+
+// Gold-limited: 30M → 30 levels.
+me._gold = 30000000n;
+emitted.length = 0;
+tick = 10010;
+moveToWorld(30, 60);
+key("KeyU");
+assert.equal(emitted.length, 1);
+assert.equal(emitted[0].amount, 30);
+assert.equal(hud().action.textContent, "Silo +30 levels (-30.00M gold)");
+
+// Not enough gold → nothing sent.
+me._gold = 500000n;
+emitted.length = 0;
+tick = 10020;
+moveToWorld(30, 60);
+key("KeyU");
+assert.equal(emitted.length, 0);
+h = hud();
+assert.equal(h.action.textContent, "Silo: need at least 1.00M gold");
+assert.equal(h.action.dataset.state, "warn");
+
+// Cursor away from any of my silos.
+me._gold = 100000000n;
+emitted.length = 0;
+tick = 10030;
+moveToWorld(150, 150);
+key("KeyU");
+assert.equal(emitted.length, 0);
+assert.equal(hud().action.textContent, "Silo: hover one of your missile silos");
+
+// Spectating.
+myPlayerState = null;
+tick = 10040;
+moveToWorld(30, 60);
+key("KeyU");
+assert.equal(hud().action.textContent, "Silo: not in a live game");
+
+// ===========================================================================
+// 12. Nuke lead marker against a moving transport
+// ===========================================================================
+resetUnits(11000);
+ownerOfTile = (x) => (x < 70 ? 1 : 2);
+me._loc = { x: 40, y: 60 };
+addSilo({ x: 40, y: 60, ownerID: 1, level: 3 }); // ready
+const boat = addTransport({ x: 80, y: 60, ownerID: 2 });
+setPlan(boat, {
+  startTick: 11000,
+  ticksPerStep: 1,
+  refs: Array.from({ length: 30 }, (_, i) => ref(80 + i, 60)), // +1 tile per tick
+});
+panel.uiState.ghostStructure = "Atom Bomb";
+moveToWorld(80, 60);
+flushFrames(2);
+h = hud();
+// Silo (40,60) + boat 4 ticks ahead at (84,60): 44 tiles / 10 speed = 4.4 ticks → index 4.
+assert.match(h.coach.textContent, /^Nuke \(r30\): ~[0-9.]+k? enemy · ~[0-9.]+k? yours in blast · lead \+4t for transport$/);
+ctx = overlayCtx();
+assert.ok(ctx.labels().includes("LEAD +4t"), "lead marker labelled 4 tiles ahead");
+const leadStroke = ctx.strokes.find(
+  (s) => s.style === "rgba(90, 200, 255, 0.95)" && s.dash.length === 2,
+);
+assert.ok(leadStroke, "lead blast circle drawn dashed cyan");
+assert.ok(
+  ctx.strokes.some((s) => s.style === "rgba(90, 200, 255, 0.7)"),
+  "line from transport to lead point drawn",
+);
+// Without a nuke ghost there is no lead marker.
+panel.uiState.ghostStructure = null;
+moveToWorld(80, 60);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.labels().includes("LEAD +4t"), false);
+
+// Hydrogen bomb works the same way with its 100-tile blast circle.
+panel.uiState.ghostStructure = "Hydrogen Bomb";
+moveToWorld(80, 60);
+flushFrames(2);
+assert.match(hud().coach.textContent, /^Nuke \(r100\): .*lead \+4t for transport$/);
+
+// No silo → no lead, just the blast estimate.
+resetUnits(11100);
+ownerOfTile = (x) => (x < 70 ? 1 : 2);
+me._loc = { x: 40, y: 60 };
+const boat2 = addTransport({ x: 80, y: 60, ownerID: 2 });
+setPlan(boat2, {
+  startTick: 11100,
+  ticksPerStep: 1,
+  refs: Array.from({ length: 30 }, (_, i) => ref(80 + i, 60)),
+});
+panel.uiState.ghostStructure = "Atom Bomb";
+moveToWorld(80, 60);
+flushFrames(2);
+h = hud();
+assert.match(h.coach.textContent, /^Nuke \(r30\): ~[0-9.]+k? enemy · ~[0-9.]+k? yours in blast$/);
+assert.equal(h.coach.textContent.includes("lead"), false);
+
+// ===========================================================================
+// 13. Shift = betray preview (allied SAMs count as hostile)
+// ===========================================================================
+resetUnits(12000);
+ownerOfTile = () => 1;
+addSam({ x: 60, y: 50, ownerID: 2, level: 1 }); // enemy, ready
+addSam({ x: 20, y: 50, ownerID: 3, level: 1 }); // ally, ready
+addSam({ x: 50, y: 65, ownerID: 1, level: 1 }); // own, ready
+moveToWorld(50, 50);
+flushFrames(2);
+h = hud();
+assert.equal(h.num, "3");
+assert.equal(h.title, "SAMs covering");
+assert.deepEqual(
+  h.chips.map((c) => [c.side, c.hidden, c.text]),
+  [
+    ["enemy", false, "1 enemy"],
+    ["allied", false, "1 allied"],
+    ["self", false, "1 yours"],
+  ],
+);
+ctx = overlayCtx();
+assert.equal(ctx.totalArcs, 1, "rings: enemy only before Shift");
+
+pressShift();
+h = hud();
+assert.equal(h.title, "SAMs covering · betray");
+assert.equal(h.num, "3");
+assert.deepEqual(
+  h.chips.map((c) => [c.side, c.hidden, c.text]),
+  [
+    ["enemy", false, "2 enemy"],
+    ["allied", true, "0 allied"],
+    ["self", false, "1 yours"],
+  ],
+);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(ctx.totalArcs, 2, "rings: allied SAM counts as hostile while Shift is held");
+const bold = ctx.strokes.find((s) => s.width === 2.25);
+assert.ok(bold && bold.arcs === 2, "both hostile rings covering the cursor are highlighted");
+
+releaseShift();
+h = hud();
+assert.equal(h.title, "SAMs covering");
+assert.equal(h.chips[1].hidden, false);
+flushFrames(2);
+assert.equal(overlayCtx().totalArcs, 1, "rings return to enemy-only after Shift is released");
+
+// Moving without Shift also clears the modifier.
+pressShift();
+moveToWorld(50, 50);
+assert.equal(hud().chips[0].text, "1 enemy");
+
+console.log("All SAM coverage userscript tests passed.");
