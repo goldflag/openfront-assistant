@@ -108,6 +108,16 @@ class El {
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
   }
+  click() {
+    for (const fn of this.listeners.click || []) {
+      fn({
+        preventDefault() {},
+        stopPropagation() {},
+        currentTarget: this,
+        target: this,
+      });
+    }
+  }
   attachShadow() {
     this.shadowRoot = new Shadow();
     return this.shadowRoot;
@@ -549,6 +559,88 @@ function hud() {
   };
 }
 
+function tray() {
+  const host = findById("openfront-sam-tray");
+  assert.ok(host, "tray is mounted");
+  const all = [];
+  (function walk(node) {
+    for (const c of node.children || []) {
+      all.push(c);
+      walk(c);
+    }
+  })(host.shadowRoot);
+  const buttons = {};
+  const stats = {};
+  for (const el of all) {
+    if (el.dataset && el.dataset.act) buttons[el.dataset.act] = el;
+    if (el.className && el.className.startsWith("stat ")) {
+      stats[el.className.split(" ")[1]] = {
+        value: el.children[1]?.textContent,
+        title: el.title,
+      };
+    }
+  }
+  const tradeBolds = all
+    .filter((e) => e.tagName === "B")
+    .map((e) => e.textContent);
+  return {
+    host,
+    buttons,
+    stats,
+    tradeCaptured: tradeBolds[0],
+    tradeLost: tradeBolds[1],
+    alert: all.find((e) => e.className === "alert"),
+    body: all.find((e) => e.className === "body"),
+    head: all.find((e) => e.className === "head"),
+  };
+}
+function clickTray(act) {
+  const t = tray();
+  const el = act === "head" ? t.head : t.buttons[act];
+  assert.ok(el, "tray control exists: " + act);
+  el.click();
+  flushFrames(2);
+}
+function selectNukes() {
+  panel.uiState.ghostStructure = "MIRV";
+}
+
+// ===========================================================================
+// 0. Defaults: every overlay off, badge hidden unless aiming, toolbar all-off
+// ===========================================================================
+assert.equal(Object.keys(storageData).length, 0, "fresh install has no stored toggles");
+resetUnits(90);
+addSam({ x: 60, y: 50, ownerID: 2, level: 1 });
+leaveWindow();
+moveToWorld(50, 50);
+const h0 = hud();
+assert.equal(h0.visible, false, "cursor badge hidden while no nuke/building is selected");
+const tr = tray();
+for (const name of ["rings", "heatmap", "trade", "weak", "landing", "betray"]) {
+  assert.equal(tr.buttons[name].dataset.on, "0", name + " is off by default");
+  assert.equal(tr.buttons[name].dataset.act, name);
+}
+assert.equal(tr.body.hidden, false, "toolbar is open by default");
+assert.equal(tr.alert.hidden, true);
+assert.deepEqual(
+  ["built", "captured", "destroyed", "lost"].map((k) => tr.stats[k].value),
+  ["0", "0", "0", "0"],
+);
+flushFrames(2);
+const ctx0 = overlayCtx();
+assert.equal(ctx0.totalArcs, 0, "no rings or markers by default");
+assert.equal(ctx0.totalRects, 0, "no SAM heatmap by default");
+assert.equal(ctx0.fillRects.length, 0, "no trade heat / landing shading by default");
+
+// Selecting a nuke brings the cursor badge back; deselecting hides it again.
+selectNukes();
+moveToWorld(50, 50);
+assert.equal(hud().visible, true, "badge shows while a nuke is selected");
+assert.equal(hud().num, "1");
+panel.uiState.ghostStructure = null;
+moveToWorld(50, 50);
+assert.equal(hud().visible, false, "badge hides again when the nuke is deselected");
+
 // ===========================================================================
 // 1. Mixed coverage: launchers, sides, missile saturation, reload countdown
 // ===========================================================================
@@ -559,6 +651,7 @@ function hud() {
 // Enemy L1 at (50,125): dist 75 > 70 → out of range.
 // Enemy building at (50,50) and inactive ally at (50,50) → ignored.
 resetUnits(100);
+selectNukes();
 addSam({ x: 60, y: 50, ownerID: 2, level: 1 });
 addSam({ x: 50, y: 121, ownerID: 2, level: 2 });
 addSam({ x: 20, y: 50, ownerID: 3, level: 1, queue: [100] });
@@ -569,6 +662,8 @@ addSam({ x: 50, y: 50, ownerID: 3, active: false });
 
 leaveWindow();
 moveToWorld(50, 50);
+flushFrames(2);
+assert.equal(overlayCtx().totalArcs, 0, "no enemy rings or weak markers until enabled");
 let h = hud();
 assert.equal(h.visible, true);
 assert.equal(h.num, "4", "four launchers cover the point");
@@ -619,6 +714,7 @@ assert.equal(h.reload.hidden, true);
 // 2. Partially reloaded multi-missile launcher: saturation + countdown
 // ===========================================================================
 resetUnits(500);
+selectNukes();
 addSam({ x: 60, y: 50, ownerID: 2, level: 2, queue: [495] });
 moveToWorld(50, 50);
 h = hud();
@@ -651,6 +747,7 @@ assert.equal(h.fired.hidden, true, "a launch 500 ticks ago is not 'just fired'")
 // 2b. Upgrading SAM: growing radius + upgrade timer label above it
 // ===========================================================================
 resetUnits(550);
+selectNukes();
 ownerOfTile = () => 1;
 addSam({
   x: 50,
@@ -680,6 +777,7 @@ assert.equal(overlayCtx().labels().includes("L1→L2 55.0s"), false, "timer labe
 // 3. Incoming nuke check
 // ===========================================================================
 resetUnits(1000);
+selectNukes();
 // Tiles with y >= 50 are mine (player 1); y < 50 is enemy (player 2).
 ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
 moveToWorld(50, 50);
@@ -721,6 +819,7 @@ assert.equal(h.incoming.dataset.state, "danger");
 
 // Mixed: one nuke covered & ready, one covered but reloading.
 resetUnits(2000);
+selectNukes();
 ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
 addSam({ x: 60, y: 60, ownerID: 1, level: 1 }); // ready, covers my tile (50,60)
 addSam({ x: 130, y: 20, ownerID: 1, level: 1 }); // covers enemy tile (130,30), not (50,60)
@@ -753,6 +852,7 @@ assert.equal(h.incoming.textContent, "Incoming: 2 nukes · 1 of 2 covered now");
 
 // A MIRV carrier counts as one incoming nuke.
 resetUnits(2100);
+selectNukes();
 ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
 addNuke({ ownerID: 2, type: "MIRV", targetX: 50, targetY: 60 });
 moveToWorld(50, 50);
@@ -780,6 +880,14 @@ leaveWindow();
 tick = 3001;
 flushFrames(3);
 let ctx = overlayCtx();
+assert.equal(ctx.totalArcs, 0, "rings are off by default");
+assert.equal(ctx.totalRects, 0, "no heatmap while heatmap is off");
+
+// Alt+R turns the enemy rings on (default is off).
+key("KeyR");
+assert.equal(storageData["samCoverage.rings"], "1");
+flushFrames(2);
+ctx = overlayCtx();
 assert.equal(ctx.totalArcs, 2, "rings are drawn for enemy SAMs only");
 assert.equal(ctx.totalRects, 0, "no heatmap while heatmap is off");
 const solid = ctx.strokes.find((s) => s.arcs === 1 && s.dash.length === 0);
@@ -856,6 +964,7 @@ assert.equal(storageData["samCoverage.heatmap"], "0");
 // 5. Badge placement, lifecycle, fullscreen
 // ===========================================================================
 resetUnits(4000);
+selectNukes();
 addSam({ x: 60, y: 50, ownerID: 2, level: 1 }); // enemy, ready
 addSam({ x: 150, y: 150, ownerID: 2, level: 2 }); // enemy, ready
 moveTo(1190, 790);
@@ -873,11 +982,12 @@ assert.equal(hud().visible, false, "badge hidden after the pointer leaves");
 flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 2, "rings stay visible with no cursor");
 
-// No game → badge hidden and overlay cleared.
+// No game → badge hidden, toolbar hidden and overlay cleared.
 panel.game = null;
 moveTo(200, 150);
 assert.equal(hud().visible, false, "badge hidden when no game is running");
 flushFrames(2);
+assert.equal(findById("openfront-sam-tray").style.display, "none", "toolbar hidden when no game is running");
 assert.equal(overlayCtx().totalArcs, 0, "overlay cleared when no game is running");
 assert.equal(overlayCtx().totalRects, 0);
 panel.game = game;
@@ -885,6 +995,7 @@ moveToWorld(50, 50);
 assert.equal(hud().visible, true);
 flushFrames(2);
 assert.ok(overlayCtx().totalArcs > 0);
+assert.equal(findById("openfront-sam-tray").style.display, "block", "toolbar returns in game");
 
 // Fullscreen: both the badge and the overlay move into the fullscreen element.
 const fsEl = new El("div");
@@ -899,6 +1010,7 @@ for (const fn of doc.listeners.fullscreenchange || []) fn({});
 // 6. Attack success estimate
 // ===========================================================================
 resetUnits(5000);
+selectNukes();
 // Left of x=100 is mine, right is enemy (player 2).
 ownerOfTile = (x) => (x < 100 ? 1 : 2);
 me._troops = 100000;
@@ -945,6 +1057,7 @@ assert.equal(hud().attack.hidden, true);
 // 7. Weakest nearby target + markers
 // ===========================================================================
 resetUnits(6000);
+selectNukes();
 ownerOfTile = () => 1;
 me._troops = 100000;
 me._loc = { x: 50, y: 60 };
@@ -969,6 +1082,17 @@ flushFrames(2);
 h = hud();
 assert.equal(h.weak.hidden, false);
 assert.equal(h.weak.textContent, "Weak: Green Tribe · 8.00k trp · 120 tiles · 30t away");
+ctx = overlayCtx();
+assert.equal(
+  ctx.labels().filter((t) => t.startsWith("#")).length,
+  0,
+  "weak markers are off by default",
+);
+
+// Alt+W turns the weak-target markers on.
+key("KeyW");
+assert.equal(storageData["samCoverage.weakMarkers"], "1");
+flushFrames(2);
 
 // Overlay markers for the top 3 (all three are on-screen at this zoom).
 ctx = overlayCtx();
@@ -1285,7 +1409,7 @@ tick = 9036;
 refresh();
 flushFrames(2);
 h = hud();
-assert.equal(h.action.hidden, true);
+assert.equal(h.visible, false, "badge hides with the expired action when no ghost is selected");
 ctx = overlayCtx();
 assert.equal(ctx.labels().includes("intercept"), false, "intercept marker expires");
 
@@ -1438,6 +1562,7 @@ assert.equal(h.coach.textContent.includes("lead"), false);
 // 13. Shift = betray preview (allied SAMs count as hostile)
 // ===========================================================================
 resetUnits(12000);
+selectNukes();
 ownerOfTile = () => 1;
 addSam({ x: 60, y: 50, ownerID: 2, level: 1 }); // enemy, ready
 addSam({ x: 20, y: 50, ownerID: 3, level: 1 }); // ally, ready
@@ -1487,5 +1612,310 @@ assert.equal(overlayCtx().totalArcs, 1, "rings return to enemy-only after Shift 
 pressShift();
 moveToWorld(50, 50);
 assert.equal(hud().chips[0].text, "1 enemy");
+
+// ===========================================================================
+// 14. In-game toolbar: clickable toggles, betrayal pin, collapse, action buttons
+// ===========================================================================
+// State carried in from earlier sections: SAM rings ON, weak markers ON,
+// heatmap / trade / landing / betray OFF.
+resetUnits(13000);
+ownerOfTile = () => 1;
+addSam({ x: 60, y: 50, ownerID: 2, level: 1 }); // enemy
+addSam({ x: 20, y: 50, ownerID: 3, level: 1 }); // ally
+addSam({ x: 50, y: 65, ownerID: 1, level: 1 }); // own
+selectNukes();
+leaveWindow();
+moveToWorld(50, 50);
+flushFrames(2);
+let t = tray();
+assert.equal(t.buttons.rings.dataset.on, "1", "toolbar reflects ring state");
+assert.equal(t.buttons.weak.dataset.on, "1");
+assert.equal(t.buttons.heatmap.dataset.on, "0");
+assert.equal(overlayCtx().totalArcs, 1, "enemy ring only");
+
+// Clicking SAM rings turns them off and persists.
+clickTray("rings");
+assert.equal(storageData["samCoverage.rings"], "0");
+assert.equal(tray().buttons.rings.dataset.on, "0");
+assert.equal(overlayCtx().totalArcs, 0, "rings hidden after toolbar click");
+
+// Clicking SAM heat toggles the heatmap on and off.
+clickTray("heatmap");
+assert.equal(storageData["samCoverage.heatmap"], "1");
+assert.equal(tray().buttons.heatmap.dataset.on, "1");
+assert.equal(hud().legendSamHidden, false);
+assert.ok(overlayCtx().totalRects > 0, "heatmap drawn after toolbar click");
+clickTray("heatmap");
+assert.equal(storageData["samCoverage.heatmap"], "0");
+assert.equal(tray().buttons.heatmap.dataset.on, "0");
+assert.equal(overlayCtx().totalRects, 0);
+
+// Trade heat toggle.
+clickTray("trade");
+assert.equal(storageData["samCoverage.tradeHeat"], "1");
+assert.equal(hud().legendTradeHidden, false);
+clickTray("trade");
+assert.equal(storageData["samCoverage.tradeHeat"], "0");
+
+// Landing toggle.
+clickTray("landing");
+assert.equal(storageData["samCoverage.landingZones"], "1");
+assert.equal(hud().legendLandingHidden, false);
+clickTray("landing");
+assert.equal(storageData["samCoverage.landingZones"], "0");
+assert.equal(hud().legend.hidden, true, "legend hides once every overlay is off");
+
+// Weak markers toggle.
+clickTray("weak");
+assert.equal(storageData["samCoverage.weakMarkers"], "0");
+clickTray("weak");
+assert.equal(storageData["samCoverage.weakMarkers"], "1");
+
+// Rings back on for the betray check.
+clickTray("rings");
+assert.equal(storageData["samCoverage.rings"], "1");
+flushFrames(2);
+assert.equal(overlayCtx().totalArcs, 1);
+
+// Betray button pins the Shift preview without holding Shift.
+clickTray("betray");
+assert.equal(storageData["samCoverage.betrayPinned"], "1");
+assert.equal(tray().buttons.betray.dataset.on, "1");
+h = hud();
+assert.equal(h.title, "SAMs covering · betray");
+assert.equal(h.chips[0].text, "2 enemy");
+flushFrames(2);
+assert.equal(overlayCtx().totalArcs, 2, "ally ring joins while betray is pinned");
+clickTray("betray");
+assert.equal(storageData["samCoverage.betrayPinned"], "0");
+assert.equal(hud().title, "SAMs covering");
+flushFrames(2);
+assert.equal(overlayCtx().totalArcs, 1);
+
+// Collapse / expand the toolbar.
+clickTray("head");
+assert.equal(tray().body.hidden, true, "toolbar collapses");
+assert.equal(storageData["samCoverage.trayOpen"], "0");
+clickTray("head");
+assert.equal(tray().body.hidden, false, "toolbar expands again");
+assert.equal(storageData["samCoverage.trayOpen"], "1");
+
+// Toolbar action buttons target the last tile hovered on the map, even after
+// the cursor has moved onto the toolbar itself.
+plans.clear();
+emitted.length = 0;
+const trayHostEl = findById("openfront-sam-tray");
+function moveOntoTray() {
+  for (const fn of win.listeners.pointermove || []) {
+    fn({ clientX: 30, clientY: 300, shiftKey: false, target: trayHostEl });
+  }
+  flushFrames(2);
+}
+addTransport({ x: 90, y: 90, ownerID: 2, targetTile: ref(110, 90) });
+const bw = addWarship({ x: 80, y: 90 });
+bump();
+moveToWorld(90, 90); // hover the transport on the map
+moveOntoTray();
+clickTray("intercept");
+assert.equal(emitted.length, 1);
+assert.ok(emitted[0] instanceof FakeMoveWarshipIntent);
+assert.equal(emitted[0].tile, ref(110, 90), "used the last map hover, not the toolbar tile");
+assert.deepEqual([...emitted[0].unitIds], [bw.id]);
+assert.match(hud().action.textContent, /^Sent 1 warship to intercept/);
+
+emitted.length = 0;
+me._gold = 100000000n;
+const bs = addSilo({ x: 40, y: 100, ownerID: 1 });
+bump();
+moveToWorld(40, 100); // hover own silo
+moveOntoTray();
+clickTray("silo");
+assert.equal(emitted.length, 1);
+assert.ok(emitted[0] instanceof FakeUpgradeIntent);
+assert.equal(emitted[0].unitId, bs.id);
+assert.equal(emitted[0].amount, 50);
+assert.match(hud().action.textContent, /^Silo \+50 levels/);
+
+// ===========================================================================
+// 15. Tray incoming-nuke alert + toolbar action feedback without a ghost
+// ===========================================================================
+resetUnits(13100);
+ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
+addSam({ x: 60, y: 60, ownerID: 1, level: 1 }); // own, ready, covers (50,60)
+addNuke({ ownerID: 2, targetX: 50, targetY: 60 });
+leaveWindow();
+tick = 13101;
+flushFrames(2);
+assert.equal(hud().visible, false, "no cursor badge with no ghost and no action");
+let al = tray().alert;
+assert.equal(al.hidden, false, "tray shows the incoming-nuke alert");
+assert.equal(al.textContent, "Incoming: 1 · covered");
+assert.equal(al.dataset.state, "ok");
+
+// No SAM cover → danger styling.
+units.forEach((u) => {
+  if (u.unitType === "SAM Launcher") u.pos = 190 + 190 * W;
+});
+bump();
+al = tray().alert;
+assert.equal(al.textContent, "Incoming: 1 · no SAM cover");
+assert.equal(al.dataset.state, "danger");
+
+// No incoming nukes → alert hidden.
+units.forEach((u) => {
+  if (u.unitType === "Atom Bomb") u.isActive = false;
+});
+bump();
+assert.equal(tray().alert.hidden, true);
+
+// Action feedback brings the badge up briefly even with no ghost selected.
+resetUnits(13200);
+ownerOfTile = () => 1;
+addTransport({ x: 50, y: 50, ownerID: 2, targetTile: ref(70, 50) });
+addWarship({ x: 40, y: 50 });
+moveToWorld(50, 50);
+assert.equal(hud().visible, false, "no tooltip without a ghost");
+key("KeyX");
+h = hud();
+assert.equal(h.visible, true, "action feedback brings the badge up");
+assert.match(h.action.textContent, /^Sent 1 warship to intercept/);
+tick += 36;
+refresh();
+assert.equal(hud().visible, false, "badge hides again once the feedback expires");
+
+// ===========================================================================
+// 16. Tally: buildings built / captured / destroyed / lost, trade ships
+// ===========================================================================
+resetUnits(14000);
+let enemyTiles = true;
+ownerOfTile = (x, y) =>
+  x === 100 && y === 90 ? (enemyTiles ? 2 : 1) : x >= 120 ? 2 : 1;
+function counts() {
+  const s = tray().stats;
+  return {
+    built: Number(s.built.value),
+    captured: Number(s.captured.value),
+    destroyed: Number(s.destroyed.value),
+    lost: Number(s.lost.value),
+  };
+}
+flushFrames(2);
+const c0 = counts();
+const tc0 = Number(tray().tradeCaptured);
+const tl0 = Number(tray().tradeLost);
+
+// --- Built: completes construction ---
+const tsilo = addSilo({ x: 20, y: 70, ownerID: 1, building: true });
+bump();
+assert.equal(counts().built, c0.built, "under-construction building is not counted as built");
+tsilo.underConstruction = false;
+bump();
+assert.equal(counts().built, c0.built + 1, "completed own structure counts as built");
+addCity({ x: 25, y: 75, ownerID: 1 });
+bump();
+assert.equal(counts().built, c0.built + 2, "already-complete own structure counts once as built");
+assert.match(tray().stats.built.title, /City 1\b/);
+assert.match(tray().stats.built.title, /Missile Silo \d+/);
+addCity({ x: 130, y: 70, ownerID: 2 });
+bump();
+assert.equal(counts().built, c0.built + 2, "other players' buildings are not your built count");
+
+// --- Captured: an active structure changes owner to me ---
+const enemyCity = addCity({ x: 100, y: 100, ownerID: 2 });
+bump();
+assert.equal(counts().captured, c0.captured, "not captured while still enemy-owned");
+enemyCity.ownerID = 1;
+bump();
+assert.equal(counts().captured, c0.captured + 1, "owner change to me counts as captured");
+assert.equal(counts().built, c0.built + 2, "a captured building is not counted as built twice");
+assert.match(tray().stats.captured.title, /Captured: City 1/);
+
+// --- Lost: one of mine changes owner away ---
+tsilo.ownerID = 2;
+bump();
+assert.equal(counts().lost, c0.lost + 1, "own structure changing owner away counts as lost");
+
+// --- Lost: one of mine disappears (destroyed while mine) ---
+const myPort = addPort({ x: 30, y: 75, ownerID: 1 });
+bump();
+myPort.isActive = false;
+bump();
+assert.equal(counts().lost, c0.lost + 2, "own structure disappearing counts as lost");
+assert.match(tray().stats.lost.title, /Lost: Missile Silo 1, Port 1/);
+
+// --- Destroyed: enemy Defense Post razed on a tile that becomes mine ---
+const epost = addPost({ x: 100, y: 90, ownerID: 2 });
+bump();
+assert.equal(counts().destroyed, c0.destroyed, "still standing → nothing destroyed");
+enemyTiles = false; // tile is now mine
+epost.isActive = false; // Defense Post deleted when the tile is captured
+bump();
+assert.equal(counts().destroyed, c0.destroyed + 1, "enemy post razed on my new tile is credited");
+assert.equal(counts().lost, c0.lost + 2, "enemy losses don't count as mine");
+
+// --- Enemy structure vanishing on enemy land with no nuke nearby: no credit ---
+const farCity = addCity({ x: 150, y: 150, ownerID: 2 });
+bump();
+farCity.isActive = false;
+bump();
+assert.equal(counts().destroyed, c0.destroyed + 1, "unattributed enemy loss is not credited to me");
+
+// --- Destroyed by my nuke: enemy structures inside the blast of a nuke that landed ---
+const hnuke = addNuke({
+  ownerID: 1,
+  type: "Hydrogen Bomb",
+  targetX: 130,
+  targetY: 20,
+  x: 20,
+  y: 20,
+});
+const victim = addCity({ x: 132, y: 24, ownerID: 2 });
+const outsider = addCity({ x: 195, y: 190, ownerID: 2 });
+bump();
+assert.equal(counts().destroyed, c0.destroyed + 1, "nuke still in flight → no credit yet");
+hnuke.isActive = false; // lands
+victim.isActive = false; // inside the 100-tile blast
+outsider.isActive = false; // far outside the blast
+bump();
+assert.equal(counts().destroyed, c0.destroyed + 2, "only the enemy building inside my blast is credited");
+assert.match(tray().stats.destroyed.title, /Destroyed: Defense Post 1, City 1/);
+
+// --- Trade ships: captured / lost / arrived ---
+const myPort2 = addPort({ x: 70, y: 70, ownerID: 1 });
+bump();
+assert.equal(Number(tray().tradeCaptured), tc0);
+assert.equal(Number(tray().tradeLost), tl0);
+
+const trader = addTradeShip({ x: 60, y: 70, ownerID: 2 });
+trader.targetUnitId = myPort2.id;
+bump();
+assert.equal(Number(tray().tradeCaptured), tc0, "enemy trade ship is not captured yet");
+trader.ownerID = 1; // captured by my warship
+bump();
+assert.equal(Number(tray().tradeCaptured), tc0 + 1, "ownership change to me counts as captured");
+
+// Arriving at its destination port is not a loss.
+trader.pos = ref(69, 70);
+trader.isActive = false;
+bump();
+assert.equal(Number(tray().tradeLost), tl0, "arriving at the destination port is not a loss");
+assert.equal(Number(tray().tradeCaptured), tc0 + 1);
+
+// My trade ship captured by someone else → lost.
+const trader2 = addTradeShip({ x: 40, y: 70, ownerID: 1 });
+trader2.targetUnitId = myPort2.id;
+bump();
+trader2.ownerID = 3;
+bump();
+assert.equal(Number(tray().tradeLost), tl0 + 1, "my trade ship taken by another player counts as lost");
+
+// My trade ship vanishing away from its port → lost.
+const trader3 = addTradeShip({ x: 100, y: 100, ownerID: 1 });
+trader3.targetUnitId = myPort2.id;
+bump();
+trader3.isActive = false;
+bump();
+assert.equal(Number(tray().tradeLost), tl0 + 2, "my trade ship vanishing away from its port counts as lost");
+assert.equal(Number(tray().tradeCaptured), tc0 + 1);
 
 console.log("All SAM coverage userscript tests passed.");

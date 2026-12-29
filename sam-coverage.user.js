@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         OpenFront SAM Coverage
 // @namespace    local.openfront.sam-coverage
-// @version      3.0.0
-// @description  OpenFront tactical helper: SAM coverage with saturation + reload countdown, enemy SAM heatmap, enemy range rings, incoming-nuke check, attack estimator, weakest nearby targets, placement coach, trade-traffic heat, transport intercept & nuke-lead markers, mega-silo upgrades.
+// @version      4.0.0
+// @description  OpenFront tactical helper with an in-game toolbar: SAM coverage with saturation + reload countdown, enemy SAM heatmap, enemy range rings, incoming-nuke check, attack estimator, weakest nearby targets, placement coach, trade-traffic heat, landing zones, transport intercept & nuke-lead markers, mega-silo upgrades, and a built/captured/destroyed/lost tally.
 // @homepageURL  https://github.com/goldflag/openfront-assistant
 // @supportURL   https://github.com/goldflag/openfront-assistant/issues
 // @updateURL    https://raw.githubusercontent.com/goldflag/openfront-assistant/main/sam-coverage.user.js
@@ -24,6 +24,10 @@
   const OFFSET_Y = 20; // badge: px below the cursor
   const EDGE_MARGIN = 8; // badge: keep-out distance from the viewport edges
   const REFRESH_MS = 100; // badge refresh while the cursor is still (game ticks ~10 Hz)
+  // The cursor badge is noisy while you're just playing, so it only shows while
+  // you are aiming a nuke, placing a building (a build ghost is active), or for
+  // a moment after an action (Alt+X / Alt+U / toolbar buttons).
+  const TOOLTIP_ONLY_WHILE_AIMING = true;
 
   // Hotkeys (Alt / Option + letter; physical key codes so macOS Option+letter works)
   const HEATMAP_KEY = "KeyH"; // enemy SAM coverage heatmap
@@ -39,6 +43,8 @@
   const STORE_TRADE = "samCoverage.tradeHeat";
   const STORE_WEAK = "samCoverage.weakMarkers";
   const STORE_LANDING = "samCoverage.landingZones";
+  const STORE_BETRAY = "samCoverage.betrayPinned";
+  const STORE_TRAY_OPEN = "samCoverage.trayOpen";
 
   const RING_READY = "rgba(255, 92, 92, 0.5)";
   const RING_RELOADING = "rgba(255, 92, 92, 0.3)";
@@ -133,13 +139,15 @@
     }
   }
 
+  // Everything starts off; turn overlays on from the toolbar or with hotkeys.
   let heatmapOn = readFlag(STORE_HEATMAP, false);
-  let ringsOn = readFlag(STORE_RINGS, true);
+  let ringsOn = readFlag(STORE_RINGS, false);
   let tradeHeatOn = readFlag(STORE_TRADE, false);
-  let weakMarkersOn = readFlag(STORE_WEAK, true);
+  let weakMarkersOn = readFlag(STORE_WEAK, false);
   let landingOn = readFlag(STORE_LANDING, false);
+  let betrayPinned = readFlag(STORE_BETRAY, false);
   // True while Shift is held: allied SAMs are counted as hostile ("what if I
-  // betray them?" preview).
+  // betray them?" preview). The toolbar's Betray button pins the same mode.
   let shiftDown = false;
 
   // ---------------------------------------------------------------------------
@@ -369,9 +377,350 @@
     overlayCtx = null;
   }
 
+  // ---------------------------------------------------------------------------
+  // In-game toolbar + tally (always-visible clickable UI, so hotkeys are optional)
+  // ---------------------------------------------------------------------------
+  const trayHost = document.createElement("div");
+  trayHost.id = "openfront-sam-tray";
+  trayHost.style.position = "fixed";
+  trayHost.style.left = "8px";
+  trayHost.style.top = "38%";
+  trayHost.style.transform = "translateY(-50%)";
+  trayHost.style.zIndex = "150";
+  trayHost.style.pointerEvents = "auto";
+
+  const trayShadow = trayHost.attachShadow({ mode: "open" });
+  const trayStyle = document.createElement("style");
+  trayStyle.textContent = `
+    .tray {
+      box-sizing: border-box;
+      width: 158px;
+      padding: 6px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(10, 13, 20, 0.88);
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.4);
+      color: #e6edf3;
+      font: 600 11px/1.3 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    button {
+      box-sizing: border-box;
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      margin: 0;
+    }
+    .head {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 3px 6px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #9aa4b2;
+    }
+    .head:hover { background: rgba(255, 255, 255, 0.06); }
+    .head .chev { font-size: 10px; }
+    .body { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
+    .body[hidden] { display: none; }
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 4px 6px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.035);
+      text-align: left;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.1); }
+    .btn[data-on="1"] {
+      background: rgba(88, 166, 255, 0.22);
+      border-color: rgba(88, 166, 255, 0.65);
+      color: #ffffff;
+    }
+    .btn kbd {
+      font: 600 9px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #8b949e;
+      white-space: nowrap;
+    }
+    .btn[data-on="1"] kbd { color: #c9e3ff; }
+    .alert {
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: rgba(255, 138, 76, 0.18);
+      border: 1px solid rgba(255, 138, 76, 0.5);
+      font-weight: 700;
+      text-align: center;
+    }
+    .alert[hidden] { display: none; }
+    .alert[data-state="ok"] { background: rgba(86, 211, 100, 0.16); border-color: rgba(86, 211, 100, 0.5); color: #7ee787; }
+    .alert[data-state="partial"] { color: #e3b341; }
+    .alert[data-state="danger"] { color: #ff8b8b; }
+    .tally { margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
+    .tally-title { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #9aa4b2; margin-bottom: 4px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; }
+    .stat { display: flex; align-items: baseline; justify-content: space-between; padding: 2px 5px; border-radius: 5px; background: rgba(255, 255, 255, 0.035); }
+    .stat .num { font-weight: 800; font-variant-numeric: tabular-nums; }
+    .stat.built .num { color: #7ee787; }
+    .stat.captured .num { color: #79c0ff; }
+    .stat.destroyed .num { color: #ffa657; }
+    .stat.lost .num { color: #ff8b8b; }
+    .stat .lbl { color: #9aa4b2; font-size: 10px; font-weight: 600; }
+    .trade { margin-top: 4px; color: #9aa4b2; font-size: 10px; }
+    .trade b { color: #ffd166; font-variant-numeric: tabular-nums; }
+  `;
+  trayShadow.appendChild(trayStyle);
+
+  const tray = document.createElement("div");
+  tray.className = "tray";
+  const trayHead = document.createElement("button");
+  trayHead.className = "head";
+  trayHead.type = "button";
+  trayHead.title = "Collapse / expand";
+  const trayTitle = document.createElement("span");
+  trayTitle.textContent = "Assistant";
+  const trayChevron = document.createElement("span");
+  trayChevron.className = "chev";
+  trayHead.appendChild(trayTitle);
+  trayHead.appendChild(trayChevron);
+
+  const trayBody = document.createElement("div");
+  trayBody.className = "body";
+
+  const trayAlert = document.createElement("div");
+  trayAlert.className = "alert";
+  trayAlert.hidden = true;
+
+  let trayOpen = readFlag(STORE_TRAY_OPEN, true);
+
+  function makeTrayButton(id, label, keyText, onClick) {
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.type = "button";
+    btn.dataset.act = id;
+    btn.title = label + (keyText ? " (" + keyText + ")" : "");
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = label;
+    btn.appendChild(name);
+    if (keyText) {
+      const k = document.createElement("kbd");
+      k.textContent = keyText;
+      btn.appendChild(k);
+    }
+    btn.addEventListener("click", function (e) {
+      if (e && typeof e.preventDefault === "function") e.preventDefault();
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      onClick();
+      if (typeof btn.blur === "function") btn.blur();
+    });
+    return btn;
+  }
+
+  function toggleHeatmap() {
+    heatmapOn = !heatmapOn;
+    writeFlag(STORE_HEATMAP, heatmapOn);
+    afterToggleChange();
+  }
+  function toggleRings() {
+    ringsOn = !ringsOn;
+    writeFlag(STORE_RINGS, ringsOn);
+    afterToggleChange();
+  }
+  function toggleTradeHeat() {
+    tradeHeatOn = !tradeHeatOn;
+    writeFlag(STORE_TRADE, tradeHeatOn);
+    afterToggleChange();
+  }
+  function toggleWeak() {
+    weakMarkersOn = !weakMarkersOn;
+    writeFlag(STORE_WEAK, weakMarkersOn);
+    afterToggleChange();
+  }
+  function toggleLanding() {
+    landingOn = !landingOn;
+    writeFlag(STORE_LANDING, landingOn);
+    afterToggleChange();
+  }
+  function toggleBetray() {
+    betrayPinned = !betrayPinned;
+    writeFlag(STORE_BETRAY, betrayPinned);
+    afterToggleChange();
+  }
+  function afterToggleChange() {
+    updateLegend();
+    syncTray();
+    requestUpdate();
+  }
+
+  const btnRings = makeTrayButton("rings", "SAM rings", "Alt+R", toggleRings);
+  const btnHeat = makeTrayButton("heatmap", "SAM heat", "Alt+H", toggleHeatmap);
+  const btnTrade = makeTrayButton("trade", "Trade heat", "Alt+T", toggleTradeHeat);
+  const btnWeak = makeTrayButton("weak", "Weak targets", "Alt+W", toggleWeak);
+  const btnLanding = makeTrayButton("landing", "Landings", "Alt+L", toggleLanding);
+  const btnBetray = makeTrayButton("betray", "Betray preview", "Shift", toggleBetray);
+  const btnIntercept = makeTrayButton("intercept", "Intercept boat", "Alt+X", function () {
+    doInterceptTransport();
+    requestUpdate();
+  });
+  const btnSilo = makeTrayButton("silo", "Silo +50", "Alt+U", function () {
+    doMegaSilo();
+    requestUpdate();
+  });
+
+  // Tally block: buildings built / captured / destroyed / lost + trade ships.
+  const trayTally = document.createElement("div");
+  trayTally.className = "tally";
+  const tallyTitle = document.createElement("div");
+  tallyTitle.className = "tally-title";
+  tallyTitle.textContent = "Tally";
+  const tallyGrid = document.createElement("div");
+  tallyGrid.className = "grid";
+  function makeStat(cls, label) {
+    const stat = document.createElement("div");
+    stat.className = "stat " + cls;
+    const lbl = document.createElement("span");
+    lbl.className = "lbl";
+    lbl.textContent = label;
+    const num = document.createElement("span");
+    num.className = "num";
+    num.textContent = "0";
+    stat.appendChild(lbl);
+    stat.appendChild(num);
+    tallyGrid.appendChild(stat);
+    return { stat: stat, num: num };
+  }
+  const statBuilt = makeStat("built", "Built");
+  const statCaptured = makeStat("captured", "Captured");
+  const statDestroyed = makeStat("destroyed", "Destroyed");
+  const statLost = makeStat("lost", "Lost");
+  const tallyTrade = document.createElement("div");
+  tallyTrade.className = "trade";
+  const tradeText1 = document.createElement("span");
+  tradeText1.textContent = "Trade ships: ";
+  const tradeCapNum = document.createElement("b");
+  tradeCapNum.textContent = "0";
+  const tradeText2 = document.createElement("span");
+  tradeText2.textContent = " captured · ";
+  const tradeLostNum = document.createElement("b");
+  tradeLostNum.textContent = "0";
+  const tradeText3 = document.createElement("span");
+  tradeText3.textContent = " lost";
+  tallyTrade.appendChild(tradeText1);
+  tallyTrade.appendChild(tradeCapNum);
+  tallyTrade.appendChild(tradeText2);
+  tallyTrade.appendChild(tradeLostNum);
+  tallyTrade.appendChild(tradeText3);
+  trayTally.appendChild(tallyTitle);
+  trayTally.appendChild(tallyGrid);
+  trayTally.appendChild(tallyTrade);
+
+  const trayButtons = [
+    btnRings,
+    btnHeat,
+    btnTrade,
+    btnWeak,
+    btnLanding,
+    btnBetray,
+    btnIntercept,
+    btnSilo,
+  ];
+  trayBody.appendChild(trayAlert);
+  for (let i = 0; i < trayButtons.length; i++) trayBody.appendChild(trayButtons[i]);
+  trayBody.appendChild(trayTally);
+  tray.appendChild(trayHead);
+  tray.appendChild(trayBody);
+  trayShadow.appendChild(tray);
+
+  trayHead.addEventListener("click", function (e) {
+    if (e && typeof e.preventDefault === "function") e.preventDefault();
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    trayOpen = !trayOpen;
+    writeFlag(STORE_TRAY_OPEN, trayOpen);
+    syncTray();
+    if (typeof trayHead.blur === "function") trayHead.blur();
+  });
+
+  // Keep the game's pointer/click handlers from reacting to tray interactions.
+  const stopTrayEvent = function (e) {
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+  };
+  const TRAY_EVENTS = [
+    "pointerdown",
+    "pointerup",
+    "mousedown",
+    "mouseup",
+    "click",
+    "dblclick",
+    "wheel",
+    "contextmenu",
+  ];
+  for (let i = 0; i < TRAY_EVENTS.length; i++) {
+    trayHost.addEventListener(TRAY_EVENTS[i], stopTrayEvent);
+  }
+
+  let trayVisible = true;
+  function setTrayVisible(visible) {
+    if (trayVisible === visible) return;
+    trayVisible = visible;
+    trayHost.style.display = visible ? "block" : "none";
+  }
+
+  function syncTray() {
+    trayBody.hidden = !trayOpen;
+    trayChevron.textContent = trayOpen ? "▾" : "▸";
+    btnRings.dataset.on = ringsOn ? "1" : "0";
+    btnHeat.dataset.on = heatmapOn ? "1" : "0";
+    btnTrade.dataset.on = tradeHeatOn ? "1" : "0";
+    btnWeak.dataset.on = weakMarkersOn ? "1" : "0";
+    btnLanding.dataset.on = landingOn ? "1" : "0";
+    btnBetray.dataset.on = betrayPinned ? "1" : "0";
+  }
+  syncTray();
+
+  function updateTrayAlert(inc) {
+    let text = "";
+    let state = "partial";
+    if (inc && inc.total > 0) {
+      const n = inc.total;
+      if (inc.readyCovered === n) {
+        state = "ok";
+        text = "Incoming: " + n + " · covered";
+      } else if (inc.covered === 0) {
+        state = "danger";
+        text = "Incoming: " + n + " · no SAM cover";
+      } else if (inc.readyCovered === 0) {
+        state = "partial";
+        text = "Incoming: " + n + " · covered, reloading";
+      } else {
+        state = "partial";
+        text = "Incoming: " + n + " · " + inc.readyCovered + " covered now";
+      }
+    }
+    if (text === "") {
+      if (!trayAlert.hidden) trayAlert.hidden = true;
+      return;
+    }
+    trayAlert.dataset.state = state;
+    if (trayAlert.textContent !== text) trayAlert.textContent = text;
+    trayAlert.hidden = false;
+  }
+
   function mountHost() {
     const parent = document.fullscreenElement || document.documentElement;
     if (overlay.parentNode !== parent) parent.appendChild(overlay);
+    if (trayHost.parentNode !== parent) parent.appendChild(trayHost);
     if (host.parentNode !== parent) parent.appendChild(host);
   }
   mountHost();
@@ -1015,7 +1364,7 @@
             ready: !u.underConstruction && queue.length < level,
           });
         } else if (t === "Port") {
-          if (!u.underConstruction) ports.push({ x: x, y: y, ownerID: u.ownerID });
+          if (!u.underConstruction) ports.push({ id: u.id, x: x, y: y, ownerID: u.ownerID });
         } else if (t === "Trade Ship") {
           tradeShips.push({ id: u.id, x: x, y: y, ownerID: u.ownerID });
         } else if (t === "Transport") {
@@ -1141,11 +1490,259 @@
       width: width,
       height: height,
     };
+    updateTally(game, cache, data);
     intelCache.game = game;
     intelCache.tick = cache.tick;
     intelCache.stamp = cache.stamp;
     intelCache.data = data;
     return data;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tally: buildings built / captured / destroyed / lost and trade ships
+  // captured / lost, reconstructed from unit-state changes once per tick.
+  //
+  // - Built: one of your structures finishes construction (structures already
+  //   standing when the script loads count once as built).
+  // - Captured: an active structure changes owner from someone else to you.
+  // - Lost: one of your structures changes owner away from you, or disappears.
+  // - Destroyed: an enemy structure disappears on a tile you now own (e.g. a
+  //   Defense Post razed when you take the tile) or within the blast radius of
+  //   one of your nukes that just landed. Destruction by other players can't be
+  //   attributed from the client, so only clear credit to you is counted.
+  // - Trade ships: ownership changes on an active Trade Ship (captured by you /
+  //   captured from you); a ship of yours that vanishes away from its
+  //   destination port is counted as lost, arriving is not.
+  // ---------------------------------------------------------------------------
+  const tally = {
+    game: null,
+    units: new Map(), // id -> { type, ownerID, complete } for structures & trade ships
+    nukes: new Map(), // my in-flight nuke id -> { x, y, r }
+    impacts: [], // my recent nuke detonations: { x, y, r, tick }
+    built: 0,
+    captured: 0,
+    destroyed: 0,
+    lost: 0,
+    tradeCaptured: 0,
+    tradeLost: 0,
+    byType: {},
+  };
+  let lastTallySig = "";
+
+  function tallyType(type) {
+    let t = tally.byType[type];
+    if (!t) {
+      t = { built: 0, captured: 0, destroyed: 0, lost: 0 };
+      tally.byType[type] = t;
+    }
+    return t;
+  }
+
+  function renderTally(force) {
+    const sig = [
+      tally.built,
+      tally.captured,
+      tally.destroyed,
+      tally.lost,
+      tally.tradeCaptured,
+      tally.tradeLost,
+    ].join(",");
+    if (!force && sig === lastTallySig) return;
+    lastTallySig = sig;
+    statBuilt.num.textContent = String(tally.built);
+    statCaptured.num.textContent = String(tally.captured);
+    statDestroyed.num.textContent = String(tally.destroyed);
+    statLost.num.textContent = String(tally.lost);
+    tradeCapNum.textContent = String(tally.tradeCaptured);
+    tradeLostNum.textContent = String(tally.tradeLost);
+
+    // Hover tooltip with the per-type breakdown.
+    const labels = ["Built", "Captured", "Destroyed", "Lost"];
+    const keys = ["built", "captured", "destroyed", "lost"];
+    const parts = [];
+    for (let k = 0; k < keys.length; k++) {
+      const segs = [];
+      for (const type in tally.byType) {
+        const v = tally.byType[type][keys[k]];
+        if (v > 0) segs.push(type + " " + v);
+      }
+      if (segs.length > 0) parts.push(labels[k] + ": " + segs.join(", "));
+    }
+    const tip = parts.length
+      ? parts.join("\n")
+      : "Buildings you saw built, captured, destroyed or lost";
+    statBuilt.stat.title = tip;
+    statCaptured.stat.title = tip;
+    statDestroyed.stat.title = tip;
+    statLost.stat.title = tip;
+  }
+
+  function resetTally(game) {
+    tally.game = game;
+    tally.units.clear();
+    tally.nukes.clear();
+    tally.impacts.length = 0;
+    tally.built = 0;
+    tally.captured = 0;
+    tally.destroyed = 0;
+    tally.lost = 0;
+    tally.tradeCaptured = 0;
+    tally.tradeLost = 0;
+    tally.byType = {};
+    renderTally(true);
+  }
+
+  function updateTally(game, cache, intel) {
+    if (tally.game !== game) resetTally(game);
+    if (!cache.me) return;
+    const myId = cache.myId;
+    const tickNow = cache.tick;
+    const width = intel.width;
+    const height = intel.height;
+    const config = typeof game.config === "function" ? game.config() : null;
+    const states = game.unitStates();
+    if (!states || typeof states.values !== "function") return;
+
+    const portById = new Map();
+    for (let i = 0; i < intel.ports.length; i++) {
+      portById.set(intel.ports[i].id, intel.ports[i]);
+    }
+
+    // 1. My nukes: remember in-flight ones; when one goes inactive its target
+    //    tile becomes a recent impact area for destruction credit.
+    const nukesSeen = new Set();
+    for (const u of states.values()) {
+      if (!u || !u.isActive || u.ownerID !== myId) continue;
+      if (!NUKE_TYPES.has(u.unitType) || u.targetTile == null) continue;
+      const x = u.targetTile % width;
+      const y = Math.floor(u.targetTile / width);
+      nukesSeen.add(u.id);
+      tally.nukes.set(u.id, {
+        x: x,
+        y: y,
+        r: nukeOuterRadius(config, u.unitType),
+      });
+    }
+    if (tally.nukes.size > 0) {
+      for (const entry of Array.from(tally.nukes.entries())) {
+        if (nukesSeen.has(entry[0])) continue;
+        tally.nukes.delete(entry[0]);
+        tally.impacts.push({
+          x: entry[1].x,
+          y: entry[1].y,
+          r: entry[1].r,
+          tick: tickNow,
+        });
+      }
+    }
+    if (tally.impacts.length > 0) {
+      tally.impacts = tally.impacts.filter(function (imp) {
+        return tickNow - imp.tick <= 3;
+      });
+    }
+
+    // 2. Structures and trade ships.
+    for (const u of states.values()) {
+      if (!u) continue;
+      const type = u.unitType;
+
+      if (type === "Trade Ship") {
+        const prevT = tally.units.get(u.id);
+        if (!u.isActive) {
+          if (prevT) {
+            if (prevT.ownerID === myId) {
+              // Vanished while ours: arriving at the destination port is not a
+              // loss, anything else (destroyed, route cancelled) is.
+              const tx = u.pos % width;
+              const ty = Math.floor(u.pos / width);
+              const port =
+                u.targetUnitId != null ? portById.get(u.targetUnitId) : null;
+              const arrived =
+                port &&
+                Math.hypot(port.x + 0.5 - tx, port.y + 0.5 - ty) <= 3;
+              if (!arrived) tally.tradeLost++;
+            }
+            tally.units.delete(u.id);
+          }
+          continue;
+        }
+        if (!prevT) {
+          tally.units.set(u.id, { type: type, ownerID: u.ownerID });
+        } else if (prevT.ownerID !== u.ownerID) {
+          if (u.ownerID === myId) tally.tradeCaptured++;
+          else if (prevT.ownerID === myId) tally.tradeLost++;
+          prevT.ownerID = u.ownerID;
+        }
+        continue;
+      }
+
+      if (!STRUCTURE_TYPES.has(type)) continue;
+      const prev = tally.units.get(u.id);
+
+      if (!u.isActive) {
+        if (prev) {
+          if (prev.ownerID === myId) {
+            tally.lost++;
+            tallyType(type).lost++;
+          } else {
+            const ex = u.pos % width;
+            const ey = Math.floor(u.pos / width);
+            let credit = ownerIdAt(game, ex, ey) === myId;
+            if (!credit) {
+              for (let i = 0; i < tally.impacts.length; i++) {
+                const imp = tally.impacts[i];
+                const dx = ex - imp.x;
+                const dy = ey - imp.y;
+                if (dx * dx + dy * dy <= imp.r * imp.r) {
+                  credit = true;
+                  break;
+                }
+              }
+            }
+            if (credit) {
+              tally.destroyed++;
+              tallyType(type).destroyed++;
+            }
+          }
+          tally.units.delete(u.id);
+        }
+        continue;
+      }
+
+      const complete = !u.underConstruction;
+      if (!prev) {
+        tally.units.set(u.id, {
+          type: type,
+          ownerID: u.ownerID,
+          complete: complete,
+        });
+        if (u.ownerID === myId && complete) {
+          tally.built++;
+          tallyType(type).built++;
+        }
+      } else {
+        if (prev.ownerID !== u.ownerID) {
+          if (u.ownerID === myId) {
+            tally.captured++;
+            tallyType(type).captured++;
+          } else if (prev.ownerID === myId) {
+            tally.lost++;
+            tallyType(type).lost++;
+          }
+          prev.ownerID = u.ownerID;
+        }
+        if (!prev.complete && complete) {
+          if (u.ownerID === myId) {
+            tally.built++;
+            tallyType(type).built++;
+          }
+          prev.complete = true;
+        }
+        prev.type = type;
+      }
+    }
+
+    renderTally(false);
   }
 
   // ---------------------------------------------------------------------------
@@ -1821,11 +2418,11 @@
       setAction("Intercept: not in a live game", "warn", tickNow);
       return;
     }
-    const world = pointer.inside
-      ? worldUnderPointer(camera, pointer.x, pointer.y)
+    const world = mapPointer.has
+      ? worldUnderPointer(camera, mapPointer.x, mapPointer.y)
       : null;
     if (!world) {
-      setAction("Intercept: move the cursor over an enemy transport", "warn", tickNow);
+      setAction("Intercept: hover an enemy transport first", "warn", tickNow);
       return;
     }
     const transport = nearestEnemyTransport(game, cache, intel, world.x, world.y, 8);
@@ -1891,8 +2488,8 @@
       setAction("Silo: not in a live game", "warn", tickNow);
       return;
     }
-    const world = pointer.inside
-      ? worldUnderPointer(camera, pointer.x, pointer.y)
+    const world = mapPointer.has
+      ? worldUnderPointer(camera, mapPointer.x, mapPointer.y)
       : null;
     if (!world) {
       setAction("Silo: hover one of your missile silos", "warn", tickNow);
@@ -2615,6 +3212,8 @@
     const game = getGame();
     const camera = getCamera();
     if (!game || !camera) {
+      updateTrayAlert(null);
+      setTrayVisible(false);
       if (!overlayCleared) {
         clearOverlay();
         overlayCleared = true;
@@ -2623,6 +3222,7 @@
       return;
     }
 
+    setTrayVisible(true);
     let origin = null;
     let scale = 0;
     try {
@@ -2665,6 +3265,7 @@
     const cache = collectSams(game);
     const intel = collectIntel(game, cache);
     const tickNow = cache.tick;
+    updateTrayAlert(collectIncomingNukes(game, cache));
     if (action && tickNow >= action.untilTick) action = null;
     if (interceptMarker && tickNow >= interceptMarker.untilTick) {
       interceptMarker = null;
@@ -2675,7 +3276,7 @@
       cursor = worldUnderPointer(camera, pointer.x, pointer.y);
     }
     const ghost = getGhostStructure();
-    const betray = shiftDown;
+    const betray = shiftDown || betrayPinned;
 
     // Redraw only when something visible changed: game tick (SAMs, ships,
     // reloads, markers), camera, viewport, toggles, ghost, cursor, Shift.
@@ -2793,6 +3394,9 @@
   // Pointer tracking + badge update loop
   // ---------------------------------------------------------------------------
   const pointer = { x: 0, y: 0, inside: false };
+  // Last cursor position over the map itself (not over our toolbar), so the
+  // toolbar's action buttons still target the tile you were hovering.
+  const mapPointer = { x: 0, y: 0, has: false };
   let rafId = 0;
   let lastError = null;
 
@@ -2813,13 +3417,20 @@
       }
 
       const cache = collectSams(game);
+      const ghost = getGhostStructure();
+      const actionPending = action !== null && cache.tick < action.untilTick;
+      if (TOOLTIP_ONLY_WHILE_AIMING && !ghost && !actionPending) {
+        // Nothing to aim: no cursor tooltip, and nothing to re-render until the
+        // next action/ghost/pointer move.
+        setHostVisible(false);
+        return;
+      }
       const intel = collectIntel(game, cache);
-      const cov = coverageAt(cache, world.x, world.y, shiftDown);
+      const cov = coverageAt(cache, world.x, world.y, shiftDown || betrayPinned);
       const incoming = collectIncomingNukes(game, cache);
       const tileX = Math.floor(world.x);
       const tileY = Math.floor(world.y);
       const attack = evaluateAttack(game, cache, intel, tileX, tileY);
-      const ghost = getGhostStructure();
       let coach = ghost
         ? evaluatePlacement(game, cache, intel, ghost, tileX, tileY)
         : null;
@@ -2890,10 +3501,16 @@
       pointer.x = e.clientX;
       pointer.y = e.clientY;
       pointer.inside = true;
+      // Events from inside the toolbar's shadow DOM are retargeted to trayHost
+      // here on window, so a move over the toolbar keeps the last map position.
+      if (e.target !== trayHost) {
+        mapPointer.x = e.clientX;
+        mapPointer.y = e.clientY;
+        mapPointer.has = true;
+      }
       const shift = !!e.shiftKey;
       if (shift !== shiftDown) {
         shiftDown = shift;
-        requestUpdate();
       }
       requestUpdate();
     },
@@ -2985,32 +3602,19 @@
 
       switch (e.code) {
         case HEATMAP_KEY:
-          heatmapOn = !heatmapOn;
-          writeFlag(STORE_HEATMAP, heatmapOn);
-          updateLegend();
-          requestUpdate();
+          toggleHeatmap();
           break;
         case RINGS_KEY:
-          ringsOn = !ringsOn;
-          writeFlag(STORE_RINGS, ringsOn);
-          requestUpdate();
+          toggleRings();
           break;
         case TRADE_KEY:
-          tradeHeatOn = !tradeHeatOn;
-          writeFlag(STORE_TRADE, tradeHeatOn);
-          updateLegend();
-          requestUpdate();
+          toggleTradeHeat();
           break;
         case WEAK_KEY:
-          weakMarkersOn = !weakMarkersOn;
-          writeFlag(STORE_WEAK, weakMarkersOn);
-          requestUpdate();
+          toggleWeak();
           break;
         case LANDING_KEY:
-          landingOn = !landingOn;
-          writeFlag(STORE_LANDING, landingOn);
-          updateLegend();
-          requestUpdate();
+          toggleLanding();
           break;
         case INTERCEPT_KEY:
           doInterceptTransport();
