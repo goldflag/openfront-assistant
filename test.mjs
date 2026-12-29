@@ -15,6 +15,7 @@ class FakeCtx {
     this.texts = [];
     this.pathArcs = 0;
     this.pathRects = 0;
+    this.pathLines = 0;
     this._dash = [];
     this.cleared = 0;
   }
@@ -32,11 +33,14 @@ class FakeCtx {
     this.reset();
   }
   beginPath() {
+    this.pathLines = 0;
     this.pathArcs = 0;
     this.pathRects = 0;
   }
   moveTo() {}
-  lineTo() {}
+  lineTo() {
+    this.pathLines++;
+  }
   arc() {
     this.pathArcs++;
   }
@@ -49,6 +53,7 @@ class FakeCtx {
   stroke() {
     this.strokes.push({
       arcs: this.pathArcs,
+      lines: this.pathLines,
       style: this.strokeStyle,
       width: this.lineWidth,
       dash: this._dash.slice(),
@@ -92,6 +97,7 @@ class El {
     this.textContent = "";
     this.id = "";
     this.listeners = {};
+    this.attrs = {};
     this.width = 0;
     this.height = 0;
     this._ctx = null;
@@ -107,6 +113,15 @@ class El {
   }
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
+  }
+  setAttribute(name, value) {
+    this.attrs[name] = String(value);
+  }
+  // Fires this element's own listeners, like a pointer event on it would.
+  fire(type, props = {}) {
+    for (const fn of this.listeners[type] || []) {
+      fn({ preventDefault() {}, stopPropagation() {}, target: this, ...props });
+    }
   }
   click() {
     for (const fn of this.listeners.click || []) {
@@ -134,7 +149,8 @@ class El {
     return this.className.split(" ").includes("card") ? 150 : 0;
   }
   get offsetHeight() {
-    return this.className.split(" ").includes("card") ? 64 : 0;
+    const cls = this.className.split(" ");
+    return cls.includes("card") ? 64 : cls.includes("tray") ? trayHeight : 0;
   }
 }
 class Shadow {
@@ -148,6 +164,9 @@ class Shadow {
   }
 }
 
+let trayHeight = 400;
+let leaderboard = null; // the game's own top-left panel: { right, bottom }
+
 const canvas = new El("canvas");
 const doc = {
   documentElement: new El("html"),
@@ -156,7 +175,11 @@ const doc = {
   listeners: {},
   createElement: (tag) => new El(tag),
   querySelector: (sel) =>
-    sel === "control-panel" ? panel : sel === "events-display" ? null : null,
+    sel === "control-panel"
+      ? panel
+      : sel === "game-left-sidebar aside" && leaderboard
+        ? { getBoundingClientRect: () => ({ left: 0, top: 0, ...leaderboard }) }
+        : null,
   getElementById: (id) => (id === "webgl-debug-canvas" ? canvas : null),
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
@@ -414,7 +437,9 @@ function resetUnits(newTick = 100) {
 let rafQueue = [];
 let rafSeq = 0;
 const intervals = [];
+let clock = 1000000; // ms, for the script's Date.now()
 const sandbox = {
+  Date: { now: () => clock },
   window: win,
   document: doc,
   console,
@@ -544,34 +569,25 @@ function hud() {
       hidden: e.hidden,
       text: e.children[1]?.textContent,
     }));
-  const breakdown = all.find(
-    (e) =>
-      e.className === "row" &&
-      e.children.length === 3 &&
-      e.children[0].className.startsWith("chip"),
-  );
-  const legend = exact("row legend");
+  // A row reads as "" while hidden, so one comparison covers both.
+  const row = (cls) => {
+    const el = exact("row " + cls);
+    return { hidden: el.hidden, text: el.hidden ? "" : el.textContent, state: el.dataset.state };
+  };
+  const verdict = exact("verdict");
   return {
     host,
     visible: host.style.display !== "none",
     transform: host.style.transform,
-    num: exact("num")?.textContent,
-    numState: exact("num")?.dataset.state,
-    title: exact("title")?.textContent,
-    status: exact("row status"),
-    reload: exact("row reload"),
-    fired: exact("row fired"),
-    incoming: exact("row incoming"),
-    attack: exact("row attack wrap"),
-    coach: exact("row coach wrap"),
-    weak: exact("row weak wrap"),
-    action: exact("row action wrap"),
-    legend,
-    legendSamHidden: legend?.children[0]?.hidden,
-    legendTradeHidden: legend?.children[1]?.hidden,
-    legendLandingHidden: legend?.children[2]?.hidden,
-    legendProfitsHidden: legend?.children[3]?.hidden,
-    breakdown,
+    verdict: verdict.children[0].textContent,
+    state: verdict.dataset.state,
+    betray: !exact("tag").hidden,
+    sidesHidden: exact("row sides").hidden,
+    missiles: row("missiles"),
+    detail: row("detail"),
+    attack: row("attack"),
+    weak: row("weak"),
+    action: row("action"),
     chips,
   };
 }
@@ -597,6 +613,11 @@ function tray() {
       };
     }
   }
+  const keys = all.filter((e) => e.dataset && e.dataset.key && !e.hidden).map((e) => e.dataset.key);
+  const detail = (act) => {
+    const el = buttons[act].children.find((c) => c.className === "detail");
+    return { state: buttons[act].dataset.state, text: el.textContent };
+  };
   const tradeBolds = all
     .filter((e) => e.tagName === "B")
     .map((e) => e.textContent);
@@ -609,6 +630,10 @@ function tray() {
     alert: all.find((e) => e.className === "alert"),
     body: all.find((e) => e.className === "body"),
     head: all.find((e) => e.className === "head"),
+    count: all.find((e) => e.className === "count"),
+    tallyBody: all.find((e) => e.className === "tally-body"),
+    keys, // overlays whose map key is showing
+    detail,
   };
 }
 function clickTray(act) {
@@ -639,6 +664,7 @@ for (const name of ["rings", "heatmap", "trade", "weak", "landing", "profits", "
 }
 assert.equal(tr.body.hidden, false, "toolbar is open by default");
 assert.equal(tr.alert.hidden, true);
+assert.deepEqual(tr.keys, [], "no map keys while every overlay is off");
 assert.deepEqual(
   ["built", "captured", "destroyed", "lost"].map((k) => tr.stats[k].value),
   ["0", "0", "0", "0"],
@@ -653,7 +679,7 @@ assert.equal(ctx0.fillRects.length, 0, "no trade heat / landing shading by defau
 selectNukes();
 moveToWorld(50, 50);
 assert.equal(hud().visible, true, "badge shows while a nuke is selected");
-assert.equal(hud().num, "1");
+assert.equal(hud().verdict, "SAMs can stop 1 warhead");
 panel.uiState.ghostStructure = null;
 moveToWorld(50, 50);
 assert.equal(hud().visible, false, "badge hides again when the nuke is deselected");
@@ -683,10 +709,12 @@ flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 0, "no enemy rings or weak markers until enabled");
 let h = hud();
 assert.equal(h.visible, true);
-assert.equal(h.num, "4", "four launchers cover the point");
-assert.equal(h.title, "SAMs covering");
-assert.equal(h.numState, "enemy");
-assert.equal(h.breakdown.hidden, false);
+// Own and allied SAMs never fire at your nuke, so only the three enemy missiles
+// count. Each one stops a single MIRV warhead.
+assert.equal(h.verdict, "SAMs can stop 3 warheads");
+assert.equal(h.state, "partial");
+assert.equal(h.betray, false);
+assert.equal(h.sidesHidden, false);
 assert.deepEqual(
   h.chips.map((c) => [c.side, c.hidden, c.text]),
   [
@@ -695,37 +723,40 @@ assert.deepEqual(
     ["self", false, "1 yours"],
   ],
 );
-assert.equal(h.status.hidden, false);
-assert.equal(h.status.textContent, "4 of 5 missiles ready");
-assert.equal(h.status.dataset.state, "partial");
-assert.equal(h.reload.hidden, false);
-assert.equal(h.reload.textContent, "next reload in 9.0s");
-assert.equal(h.fired.hidden, false, "the ally SAM's queue [100] means it just fired");
-assert.equal(h.fired.textContent, "A covering SAM just fired · nuke in the air");
-assert.equal(h.incoming.hidden, true);
+assert.equal(h.missiles.text, "3 of 3 missiles ready", "the ally's reload is not yours to exploit");
+assert.equal(h.detail.hidden, true);
 assert.equal(h.attack.hidden, true);
-assert.equal(h.coach.hidden, true);
 assert.equal(h.weak.hidden, true);
-assert.equal(h.legend.hidden, true, "legend hidden while no overlay mode is on");
+assert.equal(h.action.hidden, true);
 
-// Stationary cursor: reloads finish → interval refresh updates the badge.
+// One missile does stop an Atom Bomb outright.
+panel.uiState.ghostStructure = "Atom Bomb";
+moveToWorld(50, 50);
+h = hud();
+assert.equal(h.verdict, "Blocked: 3 missiles ready");
+assert.equal(h.state, "danger");
+assert.equal(h.missiles.text, "Send 4+ at once");
+
+// Stationary cursor: an enemy launch updates the badge on the next tick.
+[...units.values()][1].missileTimerQueue = [101];
+bump();
+h = hud();
+assert.equal(h.verdict, "Blocked: 2 of 3 missiles ready");
+assert.equal(h.missiles.text, "Send 3+ at once · next reload in 9.0s · just fired");
 units.forEach((u) => (u.missileTimerQueue.length = 0));
 bump();
 h = hud();
-assert.equal(h.status.textContent, "all 5 missiles ready");
-assert.equal(h.status.dataset.state, "ok");
-assert.equal(h.reload.hidden, true);
-assert.equal(h.fired.hidden, true, "launch alert clears after ~1 s");
+assert.equal(h.verdict, "Blocked: 3 missiles ready");
+assert.equal(h.missiles.text, "Send 4+ at once");
+selectNukes();
 
 // Far corner → zero coverage, all rows hidden.
 moveToWorld(0, 200);
 h = hud();
-assert.equal(h.num, "0");
-assert.equal(h.numState, "none");
-assert.equal(h.title, "SAMs covering");
-assert.equal(h.breakdown.hidden, true);
-assert.equal(h.status.hidden, true);
-assert.equal(h.reload.hidden, true);
+assert.equal(h.verdict, "Clear: no enemy SAM here");
+assert.equal(h.state, "ok");
+assert.equal(h.sidesHidden, true);
+assert.equal(h.missiles.hidden, true);
 
 // ===========================================================================
 // 2. Partially reloaded multi-missile launcher: saturation + countdown
@@ -735,21 +766,19 @@ selectNukes();
 addSam({ x: 60, y: 50, ownerID: 2, level: 2, queue: [495] });
 moveToWorld(50, 50);
 h = hud();
-assert.equal(h.num, "1");
-assert.equal(h.title, "SAM covering");
-assert.equal(h.status.textContent, "1 of 2 missiles ready");
-assert.equal(h.status.dataset.state, "partial");
+assert.equal(h.verdict, "SAMs can stop 1 warhead");
 // queue[0] 495 + cooldown 90 = 585; tick 500 → 85 ticks = 8.5s
-assert.equal(h.reload.textContent, "next reload in 8.5s");
+assert.equal(h.missiles.text, "1 of 2 missiles ready · next reload in 8.5s · just fired");
 
-// Both slots busy → 0 ready, wording switches to "next missile ready".
+// Both slots busy → nothing can stop a nuke until the next slot reloads.
 units.clear();
 addSam({ x: 60, y: 50, ownerID: 2, level: 2, queue: [500, 500] });
 tick = 505;
 moveToWorld(50, 50);
 h = hud();
-assert.equal(h.status.textContent, "0 of 2 missiles ready");
-assert.equal(h.reload.textContent, "next missile ready in 8.5s");
+assert.equal(h.verdict, "Open: next SAM ready in 8.5s");
+assert.equal(h.state, "partial");
+assert.equal(h.missiles.text, "All 2 missiles used · just fired");
 
 // Overdue reload (queue front older than cooldown) clamps to 0.0s.
 units.clear();
@@ -757,14 +786,14 @@ addSam({ x: 60, y: 50, ownerID: 2, level: 1, queue: [0] });
 tick = 500;
 moveToWorld(50, 50);
 h = hud();
-assert.equal(h.reload.textContent, "next missile ready in 0.0s");
-assert.equal(h.fired.hidden, true, "a launch 500 ticks ago is not 'just fired'");
+assert.equal(h.verdict, "Open: next SAM ready in 0.0s");
+assert.equal(h.missiles.text, "All 1 missile used", "a launch 500 ticks ago is not 'just fired'");
 
 // ===========================================================================
 // 2b. Upgrading SAM: growing radius + upgrade timer label above it
 // ===========================================================================
 resetUnits(550);
-selectNukes();
+panel.uiState.ghostStructure = "Atom Bomb";
 ownerOfTile = () => 1;
 addSam({
   x: 50,
@@ -774,12 +803,12 @@ addSam({
   upgrade: { startTick: 550, startRange: 70, targetLevel: 2, duration: 1000 },
 });
 moveToWorld(50, 50);
-assert.equal(hud().num, "0", "L1 range 70 does not reach 73 at upgrade start");
+assert.equal(hud().verdict, "Clear: no enemy SAM here", "L1 range 70 does not reach 73 at upgrade start");
 tick = 1000; // halfway: 70 + (81.43 - 70) * 0.45 = 75.14 → covers 73
 refresh();
 flushFrames(2);
 h = hud();
-assert.equal(h.num, "1", "radius grows during the upgrade");
+assert.equal(h.verdict, "Blocked: 1 missile ready", "radius grows during the upgrade");
 const ctx2 = overlayCtx();
 assert.ok(ctx2.labels().includes("L1→L2 55.0s"), "upgrade timer label shows remaining time");
 // Target reached at elapsed === duration: 81.43 covers 78 tiles, no timer.
@@ -787,7 +816,7 @@ units.forEach((u) => (u.pos = 50 + 78 * W + 50));
 tick = 1550;
 refresh();
 flushFrames(2);
-assert.equal(hud().num, "1", "completed upgrade reaches the level-2 range");
+assert.equal(hud().verdict, "Blocked: 1 missile ready", "completed upgrade reaches the level-2 range");
 assert.equal(overlayCtx().labels().includes("L1→L2 55.0s"), false, "timer label gone once upgraded");
 
 // ===========================================================================
@@ -798,7 +827,7 @@ selectNukes();
 // Tiles with y >= 50 are mine (player 1); y < 50 is enemy (player 2).
 ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
 moveToWorld(50, 50);
-assert.equal(hud().incoming.hidden, true, "no nukes in flight → hidden");
+assert.equal(tray().alert.hidden, true, "no nukes in flight → hidden");
 
 // Enemy SAM + own ready SAM + ally ready SAM around my tile (50,60).
 addSam({ x: 55, y: 65, ownerID: 2, level: 1 }); // enemy, irrelevant for defense
@@ -807,10 +836,10 @@ addSam({ x: 40, y: 60, ownerID: 3, level: 1 }); // ally, ready
 addNuke({ ownerID: 2, targetX: 50, targetY: 60 });
 tick = 1001;
 refresh();
-h = hud();
-assert.equal(h.incoming.hidden, false);
-assert.equal(h.incoming.textContent, "Incoming: 1 nuke · covered");
-assert.equal(h.incoming.dataset.state, "ok");
+let al = tray().alert;
+assert.equal(al.hidden, false);
+assert.equal(al.textContent, "Incoming: 1 · covered");
+assert.equal(al.dataset.state, "ok");
 
 // Own SAM reloading, ally out of range → covered but reloading.
 units.forEach((u) => {
@@ -820,9 +849,9 @@ const allySam = [...units.values()].find((u) => u.unitType === "SAM Launcher" &&
 allySam.pos = 5 + 5 * W; // (5,5): 71.1 tiles from (50,60) → out of range
 tick = 1002;
 refresh();
-h = hud();
-assert.equal(h.incoming.textContent, "Incoming: 1 nuke · covered, reloading");
-assert.equal(h.incoming.dataset.state, "partial");
+al = tray().alert;
+assert.equal(al.textContent, "Incoming: 1 · covered, reloading");
+assert.equal(al.dataset.state, "partial");
 
 // No friendly SAM covers the landing tile → no SAM cover.
 allySam.isActive = false;
@@ -830,9 +859,9 @@ const ownSam = [...units.values()].find((u) => u.unitType === "SAM Launcher" && 
 ownSam.pos = 190 + 190 * W; // (190,190), far away
 tick = 1003;
 refresh();
-h = hud();
-assert.equal(h.incoming.textContent, "Incoming: 1 nuke · no SAM cover");
-assert.equal(h.incoming.dataset.state, "danger");
+al = tray().alert;
+assert.equal(al.textContent, "Incoming: 1 · no SAM cover");
+assert.equal(al.dataset.state, "danger");
 
 // Mixed: one nuke covered & ready, one covered but reloading.
 resetUnits(2000);
@@ -843,9 +872,9 @@ addSam({ x: 130, y: 20, ownerID: 1, level: 1 }); // covers enemy tile (130,30), 
 addNuke({ ownerID: 2, targetX: 50, targetY: 60 }); // lands on me → incoming
 addNuke({ ownerID: 2, targetX: 130, targetY: 30 }); // enemy tile but under my SAM → incoming
 moveToWorld(50, 50);
-h = hud();
-assert.equal(h.incoming.textContent, "Incoming: 2 nukes · covered");
-assert.equal(h.incoming.dataset.state, "ok");
+al = tray().alert;
+assert.equal(al.textContent, "Incoming: 2 · covered");
+assert.equal(al.dataset.state, "ok");
 
 const second = [...units.values()].find(
   (u) => u.unitType === "SAM Launcher" && u.pos === 130 + 20 * W,
@@ -853,9 +882,9 @@ const second = [...units.values()].find(
 second.missileTimerQueue = [2000];
 tick = 2001;
 refresh();
-h = hud();
-assert.equal(h.incoming.textContent, "Incoming: 2 nukes · 1 of 2 covered now");
-assert.equal(h.incoming.dataset.state, "partial");
+al = tray().alert;
+assert.equal(al.textContent, "Incoming: 2 · 1 covered now");
+assert.equal(al.dataset.state, "partial");
 
 // Filters: friendly-launched, waiting, inactive, and far enemy nukes ignored.
 addNuke({ ownerID: 3, targetX: 50, targetY: 60 }); // ally's nuke → friendly
@@ -864,8 +893,8 @@ addNuke({ ownerID: 2, targetX: 50, targetY: 60, active: false }); // dead
 addNuke({ ownerID: 4, targetX: 10, targetY: 10 }); // enemy land, no friendly SAM
 tick = 2002;
 refresh();
-h = hud();
-assert.equal(h.incoming.textContent, "Incoming: 2 nukes · 1 of 2 covered now");
+al = tray().alert;
+assert.equal(al.textContent, "Incoming: 2 · 1 covered now");
 
 // A MIRV carrier counts as one incoming nuke.
 resetUnits(2100);
@@ -873,14 +902,14 @@ selectNukes();
 ownerOfTile = (x, y) => (y >= 50 ? 1 : 2);
 addNuke({ ownerID: 2, type: "MIRV", targetX: 50, targetY: 60 });
 moveToWorld(50, 50);
-h = hud();
-assert.equal(h.incoming.textContent, "Incoming: 1 nuke · no SAM cover");
+al = tray().alert;
+assert.equal(al.textContent, "Incoming: 1 · no SAM cover");
 
-// Spectating: no incoming row.
+// Spectating: no incoming alert.
 myPlayerState = null;
 tick = 2101;
 refresh();
-assert.equal(hud().incoming.hidden, true);
+assert.equal(tray().alert.hidden, true);
 myPlayerState = me;
 
 // ===========================================================================
@@ -924,14 +953,11 @@ assert.ok(active, "the enemy ring containing the cursor is highlighted");
 assert.equal(active.arcs, 1);
 assert.equal(active.dash.length, 0);
 
-// Alt+H turns the heatmap on → grid cells are filled, legend appears.
-assert.equal(hud().legend.hidden, true);
+// Alt+H turns the heatmap on → grid cells are filled, its map key appears.
+assert.deepEqual(tray().keys, ["rings"]);
 key("KeyH");
 assert.equal(storageData["openfrontAssistant.heatmap"], "1");
-h = hud();
-assert.equal(h.legend.hidden, false, "legend shows while heatmap is on");
-assert.equal(h.legendSamHidden, false);
-assert.equal(h.legendTradeHidden, true);
+assert.deepEqual(tray().keys, ["rings", "heatmap"], "each overlay that is on explains its colours");
 flushFrames(2);
 ctx = overlayCtx();
 assert.ok(ctx.totalRects > 0, "heatmap cells are drawn");
@@ -949,7 +975,7 @@ assert.ok(ctx.totalRects > 0, "heatmap remains after rings are turned off");
 // Alt+H turns the heatmap off → overlay is cleared and stays empty.
 key("KeyH");
 assert.equal(storageData["openfrontAssistant.heatmap"], "0");
-assert.equal(hud().legend.hidden, true);
+assert.deepEqual(tray().keys, []);
 flushFrames(2);
 ctx = overlayCtx();
 assert.equal(ctx.totalRects, 0);
@@ -1037,22 +1063,22 @@ p2._tiles = 300;
 moveToWorld(110, 60); // enemy tile
 h = hud();
 assert.equal(h.attack.hidden, false);
-assert.equal(h.attack.textContent, "Attack: likely win · 20% (~20.0k) vs ~10.0k def");
-assert.equal(h.attack.dataset.state, "ok");
+assert.equal(h.attack.text, "Attack: likely win · 20% (~20.0k) vs ~10.0k def");
+assert.equal(h.attack.state, "ok");
 
 // Lower attack ratio → risky, tells you the ratio you need.
 panel.uiState.attackRatio = 0.05;
 moveToWorld(110, 60);
 h = hud();
-assert.equal(h.attack.textContent, "Attack: risky · need ~11% vs ~10.0k def");
-assert.equal(h.attack.dataset.state, "danger");
+assert.equal(h.attack.text, "Attack: risky · need ~11% vs ~10.0k def");
+assert.equal(h.attack.state, "danger");
 
 // "Close fight" band: sending 8k vs need 11k → 8000 >= 7700.
 panel.uiState.attackRatio = 0.08;
 moveToWorld(110, 60);
 h = hud();
-assert.equal(h.attack.textContent, "Attack: close fight · need ~11% vs ~10.0k def");
-assert.equal(h.attack.dataset.state, "partial");
+assert.equal(h.attack.text, "Attack: close fight · need ~11% vs ~10.0k def");
+assert.equal(h.attack.state, "partial");
 
 // A defender defense post near the hovered tile multiplies effective defense.
 panel.uiState.attackRatio = 0.2;
@@ -1060,8 +1086,8 @@ addPost({ x: 115, y: 60, ownerID: 2 });
 bump();
 moveToWorld(110, 60);
 h = hud();
-assert.match(h.attack.textContent, /^Attack: risky · need ~\d+% vs ~[0-9.]+k def \(posts\)$/);
-assert.equal(h.attack.dataset.state, "danger");
+assert.match(h.attack.text, /^Attack: risky · need ~\d+% vs ~[0-9.]+k def \(posts\)$/);
+assert.equal(h.attack.state, "danger");
 
 // Own tile and allied tile show no attack estimate.
 moveToWorld(50, 60);
@@ -1096,9 +1122,7 @@ addTradeShip({ x: 190, y: 190, ownerID: 4 }); // out of map? (190,190) is in map
 
 moveToWorld(50, 60); // my tile, no attack/coach rows
 flushFrames(2);
-h = hud();
-assert.equal(h.weak.hidden, false);
-assert.equal(h.weak.textContent, "Weak: Green Tribe · 8.00k trp · 120 tiles · 30t away");
+assert.equal(hud().weak.hidden, true, "no weakest-target row while Weak targets is off");
 ctx = overlayCtx();
 assert.equal(
   ctx.labels().filter((t) => t.startsWith("#")).length,
@@ -1110,6 +1134,7 @@ assert.equal(
 key("KeyW");
 assert.equal(storageData["openfrontAssistant.weakMarkers"], "1");
 flushFrames(2);
+assert.equal(hud().weak.text, "Weakest: Green Tribe · 8.00k troops");
 
 // Overlay markers for the top 3 (all three are on-screen at this zoom).
 ctx = overlayCtx();
@@ -1121,9 +1146,9 @@ assert.equal(labels.filter((t) => t.includes("Blue Ally")).length, 0, "allies ar
 const weakRings = ctx.strokesByStyle("rgba(255, 209, 102, 0.9)").filter((s) => s.dash.length > 0);
 assert.equal(weakRings.length, 3, "three dashed gold rings mark the targets");
 assert.equal(weakRings.reduce((n, s) => n + s.arcs, 0), 3);
-assert.equal(hud().legend.hidden, true, "weak markers don't force a legend");
+assert.deepEqual(tray().keys, ["rings"], "weak markers label themselves, so they need no key");
 
-// Alt+W hides the markers; the badge row stays.
+// Alt+W hides the markers and the badge row together.
 key("KeyW");
 assert.equal(storageData["openfrontAssistant.weakMarkers"], "0");
 ctx = overlayCtx();
@@ -1132,7 +1157,7 @@ assert.equal(
   0,
   "no weak markers after Alt+W",
 );
-assert.equal(hud().weak.hidden, false, "badge weak row still shown");
+assert.equal(hud().weak.hidden, true);
 key("KeyW");
 flushFrames(2);
 assert.equal(storageData["openfrontAssistant.weakMarkers"], "1");
@@ -1153,9 +1178,11 @@ panel.uiState.ghostStructure = "SAM Launcher";
 moveToWorld(20.5, 60.5);
 flushFrames(2);
 h = hud();
-assert.equal(h.coach.hidden, false);
-assert.match(h.coach.textContent, /^SAM: \+[0-9.]+k new area$/);
-assert.equal(h.coach.dataset.state, "info");
+assert.match(h.verdict, /^SAM: \+[0-9.]+k new area$/);
+assert.equal(h.state, "info");
+assert.equal(h.detail.hidden, true);
+assert.equal(h.attack.hidden, true, "attack odds don't matter while placing a building");
+assert.equal(h.weak.hidden, true, "nor does the weakest target");
 ctx = overlayCtx();
 const ghostFill = ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.25)");
 assert.ok(ghostFill && ghostFill.rects > 0, "marginal SAM coverage is shaded");
@@ -1167,7 +1194,8 @@ addSilo({ x: 25, y: 65, ownerID: 1 });
 bump();
 moveToWorld(20.5, 60.5);
 h = hud();
-assert.match(h.coach.textContent, /^SAM: \+[0-9.]+k new area · covers 1 structure$/);
+assert.match(h.verdict, /^SAM: \+[0-9.]+k new area$/);
+assert.equal(h.detail.text, "Newly protects 1 structure");
 
 // Existing friendly SAM on the same tile → fully overlapped, no gain.
 addSam({ x: 20, y: 60, ownerID: 1 });
@@ -1175,8 +1203,9 @@ bump();
 moveToWorld(20.5, 60.5);
 flushFrames(2);
 h = hud();
-assert.equal(h.coach.textContent, "SAM: fully overlapped — no gain");
-assert.equal(h.coach.dataset.state, "warn");
+assert.equal(h.verdict, "SAM: no new coverage");
+assert.equal(h.detail.text, "Friendly SAMs already cover this area");
+assert.equal(h.state, "warn");
 ctx = overlayCtx();
 assert.equal(
   ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.25)"),
@@ -1191,15 +1220,15 @@ panel.uiState.ghostStructure = "Defense Post";
 tick = 7100;
 moveToWorld(58.5, 60.5); // tile (58,60), 2 tiles from my border at x=59/60
 h = hud();
-assert.match(h.coach.textContent, /^Post: \+[0-9.]+ frontier tiles defended$/);
-assert.equal(h.coach.dataset.state, "ok");
+assert.match(h.verdict, /^Post: \+[0-9.]+ frontier tiles defended$/);
+assert.equal(h.state, "ok");
 // Existing post covering the whole disc → nothing new to defend.
 addPost({ x: 59, y: 60, ownerID: 1 });
 bump();
 moveToWorld(58.5, 60.5);
 h = hud();
-assert.equal(h.coach.textContent, "Post: no uncovered frontier in range");
-assert.equal(h.coach.dataset.state, "warn");
+assert.equal(h.verdict, "Post: no uncovered frontier in range");
+assert.equal(h.state, "warn");
 
 // --- Missile Silo ----------------------------------------------------------
 units.clear();
@@ -1207,14 +1236,16 @@ panel.uiState.ghostStructure = "Missile Silo";
 tick = 7200;
 moveToWorld(30.5, 60.5); // my tile (30,60)
 h = hud();
-assert.match(h.coach.textContent, /^Silo: NOT under SAM cover · enemy ~\d+ tiles$/);
-assert.equal(h.coach.dataset.state, "warn");
+assert.equal(h.verdict, "Silo: no SAM cover");
+assert.match(h.detail.text, /^Nearest enemy ~\d+ tiles away$/);
+assert.equal(h.state, "warn");
 addSam({ x: 35, y: 60, ownerID: 1, level: 1 }); // covers (30,60)
 bump();
 moveToWorld(30.5, 60.5);
 h = hud();
-assert.match(h.coach.textContent, /^Silo: under 1 friendly SAM · enemy ~\d+ tiles$/);
-assert.equal(h.coach.dataset.state, "ok");
+assert.equal(h.verdict, "Silo: under 1 friendly SAM");
+assert.match(h.detail.text, /^Nearest enemy ~\d+ tiles away$/);
+assert.equal(h.state, "ok");
 
 // --- Port ------------------------------------------------------------------
 units.clear();
@@ -1226,24 +1257,27 @@ addTradeShip({ x: 42, y: 62, ownerID: 2 }); // within 60
 addTradeShip({ x: 100, y: 100, ownerID: 1 }); // farther than 60
 moveToWorld(40.5, 60.5);
 h = hud();
-assert.equal(h.coach.textContent, "Port: 1 trade ships within 60 · 1 foreign ports within 100");
-assert.equal(h.coach.dataset.state, "info");
+assert.equal(h.verdict, "Port: 1 trade ship nearby");
+assert.equal(h.detail.text, "1 foreign port within 100 tiles");
+assert.equal(h.state, "info");
 
 // --- City / Factory --------------------------------------------------------
 panel.uiState.ghostStructure = "City";
 moveToWorld(20.5, 60.5);
 h = hud();
-assert.equal(h.coach.textContent, "City: ~40 tiles from border");
-assert.equal(h.coach.dataset.state, "ok");
+assert.equal(h.verdict, "City: safely inland");
+assert.equal(h.detail.text, "~40 tiles from border");
+assert.equal(h.state, "ok");
 moveToWorld(58.5, 60.5);
 h = hud();
-assert.equal(h.coach.textContent, "City: ~2 tiles from border");
-assert.equal(h.coach.dataset.state, "warn");
+assert.equal(h.verdict, "City: close to border");
+assert.equal(h.detail.text, "~2 tiles from border");
+assert.equal(h.state, "warn");
 panel.uiState.ghostStructure = "Factory";
 moveToWorld(58.5, 60.5);
 h = hud();
-assert.equal(h.coach.textContent, "Factory: ~2 tiles from border");
-assert.equal(h.coach.dataset.state, "warn");
+assert.equal(h.verdict, "Factory: close to border");
+assert.equal(h.state, "warn");
 
 // --- Transport landing check -----------------------------------------------
 units.clear();
@@ -1251,15 +1285,17 @@ tick = 7350;
 panel.uiState.ghostStructure = "Transport";
 moveToWorld(70.5, 60.5); // enemy tile (70,60)
 h = hud();
-assert.equal(h.coach.textContent, "Landing: 0 enemy SAMs · 0 defense posts");
-assert.equal(h.coach.dataset.state, "ok");
+assert.equal(h.verdict, "Landing: undefended");
+assert.equal(h.detail.text, "No enemy SAM or defense post in range");
+assert.equal(h.state, "ok");
 addSam({ x: 72, y: 62, ownerID: 2, level: 1 }); // covers (70,60)
 addPost({ x: 71, y: 60, ownerID: 2 }); // within 30 of (70,60)
 bump();
 moveToWorld(70.5, 60.5);
 h = hud();
-assert.equal(h.coach.textContent, "Landing: 1 enemy SAM · 1 defense post");
-assert.equal(h.coach.dataset.state, "warn");
+assert.equal(h.verdict, "Landing: defended");
+assert.equal(h.detail.text, "1 enemy SAM · 1 defense post");
+assert.equal(h.state, "warn");
 
 // --- Nuke blast estimator --------------------------------------------------
 units.clear();
@@ -1267,29 +1303,33 @@ tick = 7400;
 panel.uiState.ghostStructure = "Atom Bomb";
 moveToWorld(70.5, 60.5); // enemy tile (70,60), 10 from my border, radius 30
 h = hud();
-assert.match(h.coach.textContent, /^Nuke \(r30\): ~[0-9.]+k? enemy · ~[0-9.]+k? yours in blast$/);
-assert.equal(h.coach.dataset.state, "ok");
+assert.equal(h.verdict, "Clear: no enemy SAM here");
+assert.match(h.detail.text, /^Blast: ~[0-9.]+k? enemy tiles · ~[0-9.]+k? yours$/);
+assert.equal(h.detail.state, "info");
+const atomBlast = h.detail.text;
 // Close to the border the blast is mostly mine → warn.
 moveToWorld(62.5, 60.5);
 h = hud();
-assert.match(h.coach.textContent, /^Nuke \(r30\): .*yours in blast$/);
-assert.equal(h.coach.dataset.state, "warn");
+assert.match(h.detail.text, /^Blast: .* yours$/);
+assert.equal(h.detail.state, "warn");
 panel.uiState.ghostStructure = "Hydrogen Bomb";
 moveToWorld(70.5, 60.5);
 h = hud();
-assert.match(h.coach.textContent, /^Nuke \(r100\): /);
+assert.match(h.detail.text, /^Blast: /);
+assert.notEqual(h.detail.text, atomBlast, "a Hydrogen Bomb's larger blast is measured separately");
 
 // --- No coach for other ghosts / when no ghost is active -------------------
 panel.uiState.ghostStructure = "MIRV";
 moveToWorld(70.5, 60.5);
-assert.equal(hud().coach.hidden, true);
+assert.equal(hud().detail.hidden, true);
 panel.uiState.ghostStructure = "Warship";
 moveToWorld(70.5, 60.5);
-assert.equal(hud().coach.hidden, true);
+assert.equal(hud().verdict, "No SAM covers this tile");
+assert.equal(hud().detail.hidden, true);
 panel.uiState.ghostStructure = null;
 moveToWorld(70.5, 60.5);
 flushFrames(2);
-assert.equal(hud().coach.hidden, true);
+assert.equal(hud().visible, false);
 ctx = overlayCtx();
 assert.equal(ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.25)"), undefined);
 
@@ -1312,24 +1352,22 @@ assert.equal(ctx.fillRects.length, 0, "no trade heat while Alt+T mode is off");
 
 key("KeyT");
 assert.equal(storageData["openfrontAssistant.tradeHeat"], "1");
-h = hud();
-assert.equal(h.legend.hidden, false);
-assert.equal(h.legendSamHidden, true);
-assert.equal(h.legendTradeHidden, false);
+assert.deepEqual(tray().keys, ["rings", "trade"]);
 flushFrames(2);
 ctx = overlayCtx();
-const goldCells = ctx.fillRects.filter((f) => String(f.style).startsWith("rgba(255, 190, 70"));
-assert.ok(goldCells.length > 0, "trade heat cells are drawn");
-const shipRings = ctx.strokesByStyle("rgba(255, 209, 102, 0.9)").find((s) => s.dash.length > 0 && s.dash[0] === 3);
+const tradeCells = ctx.fillRects.filter((f) => String(f.style).startsWith("rgba(168, 98, 255"));
+assert.ok(tradeCells.length > 0, "trade heat cells are drawn in trade's own colour");
+const TRADE_RING = "rgba(211, 170, 255, 0.95)";
+const shipRings = ctx.strokesByStyle(TRADE_RING).find((s) => s.dash.length === 0);
 assert.ok(shipRings && shipRings.arcs === 4, "4 hostile trade ships are ringed (own + ally excluded)");
 
 key("KeyT");
 assert.equal(storageData["openfrontAssistant.tradeHeat"], "0");
-assert.equal(hud().legend.hidden, true);
+assert.deepEqual(tray().keys, ["rings"]);
 flushFrames(2);
 ctx = overlayCtx();
 assert.equal(ctx.fillRects.length, 0);
-assert.equal(ctx.strokesByStyle("rgba(255, 209, 102, 0.9)").length, 0);
+assert.equal(ctx.strokesByStyle(TRADE_RING).length, 0);
 
 // ===========================================================================
 // 9b. Safe landing-zone overlay (Alt+L)
@@ -1346,11 +1384,7 @@ assert.equal(overlayCtx().fills.filter((f) => f.style === "rgba(86, 211, 100, 0.
 
 key("KeyL");
 assert.equal(storageData["openfrontAssistant.landingZones"], "1");
-h = hud();
-assert.equal(h.legend.hidden, false);
-assert.equal(h.legendSamHidden, true);
-assert.equal(h.legendTradeHidden, true);
-assert.equal(h.legendLandingHidden, false);
+assert.deepEqual(tray().keys, ["rings", "landing"]);
 flushFrames(2);
 ctx = overlayCtx();
 const safeCells = ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.32)");
@@ -1360,6 +1394,8 @@ assert.equal(
   undefined,
   "no red cells without enemy SAMs or posts",
 );
+const HATCH = "rgba(255, 170, 170, 0.95)";
+assert.equal(ctx.strokesByStyle(HATCH).length, 0);
 
 // An enemy SAM covering part of the coast turns those cells red.
 addSam({ x: 100, y: 30, ownerID: 2, level: 1 });
@@ -1369,6 +1405,11 @@ flushFrames(2);
 ctx = overlayCtx();
 const riskyCells = ctx.fills.find((f) => f.style === "rgba(255, 92, 92, 0.34)");
 assert.ok(riskyCells && riskyCells.rects > 0, "SAM-covered coast is shaded red");
+assert.equal(
+  ctx.strokesByStyle(HATCH)[0].lines,
+  riskyCells.rects,
+  "every defended cell is hatched as well, so red vs green isn't the only cue",
+);
 assert.ok(
   ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.32)")?.rects > 0,
   "uncovered coast stays green",
@@ -1377,7 +1418,7 @@ assert.ok(
 // My own coast is not part of the enemy landing overlay.
 key("KeyL");
 assert.equal(storageData["openfrontAssistant.landingZones"], "0");
-assert.equal(hud().legend.hidden, true);
+assert.deepEqual(tray().keys, ["rings"]);
 flushFrames(2);
 ctx = overlayCtx();
 assert.equal(ctx.fills.find((f) => f.style === "rgba(86, 211, 100, 0.32)"), undefined);
@@ -1414,9 +1455,9 @@ assert.deepEqual([...emitted[0].unitIds].sort(), [wNearA.id, wNearB.id].sort(), 
 // Plan: 10 ticks per step, 40 ticks ahead → index 4 → tile (54,50).
 assert.equal(emitted[0].tile, ref(54, 50), "aims 40 ticks ahead along the transport path");
 h = hud();
-assert.equal(h.action.hidden, false);
-assert.equal(h.action.textContent, "Sent 2 warships to intercept · boat there in ~4.0s");
-assert.equal(h.action.dataset.state, "ok");
+assert.equal(h.sidesHidden, true, "with nothing being aimed, only the feedback shows");
+assert.equal(h.verdict, "Sent 2 warships to intercept · boat there in ~4.0s");
+assert.equal(h.state, "ok");
 flushFrames(2);
 ctx = overlayCtx();
 assert.ok(ctx.labels().includes("intercept"), "intercept point is marked on the map");
@@ -1436,8 +1477,8 @@ emitted.length = 0;
 key("KeyX");
 assert.equal(emitted.length, 0);
 h = hud();
-assert.equal(h.action.textContent, "Intercept: no enemy transport under cursor");
-assert.equal(h.action.dataset.state, "warn");
+assert.equal(h.verdict, "Intercept: no enemy transport under cursor");
+assert.equal(h.state, "warn");
 
 // No warships available.
 resetUnits(9100);
@@ -1445,7 +1486,7 @@ addTransport({ x: 50, y: 50, ownerID: 2, targetTile: ref(70, 50) });
 moveToWorld(50, 50);
 key("KeyX");
 h = hud();
-assert.equal(h.action.textContent, "Intercept: no warships available");
+assert.equal(h.verdict, "Intercept: no warships available");
 assert.equal(emitted.length, 0);
 
 // Transport without a motion plan: fall back to its landing tile.
@@ -1458,7 +1499,7 @@ assert.equal(emitted.length, 1);
 assert.equal(emitted[0].tile, ref(70, 50), "falls back to the transport's landing tile");
 assert.deepEqual([...emitted[0].unitIds], [w1.id]);
 h = hud();
-assert.match(h.action.textContent, /^Sent 1 warship to intercept · boat there in ~4\.0s$/);
+assert.match(h.verdict, /^Sent 1 warship to intercept · boat there in ~4\.0s$/);
 
 // ===========================================================================
 // 11. Hotkey: mega-silo bulk upgrade (+ up to 50 levels per press)
@@ -1476,8 +1517,8 @@ assert.equal(emitted[0].unitId, mySilo.id);
 assert.equal(emitted[0].unitType, "Missile Silo");
 assert.equal(emitted[0].amount, 50, "capped at MAX_UPGRADE_AMOUNT per press");
 h = hud();
-assert.equal(h.action.textContent, "Silo +50 levels (-50.00M gold)");
-assert.equal(h.action.dataset.state, "ok");
+assert.equal(h.verdict, "Silo +50 levels (-50.00M gold)");
+assert.equal(h.state, "ok");
 
 // Gold-limited: 30M → 30 levels.
 me._gold = 30000000n;
@@ -1487,7 +1528,7 @@ moveToWorld(30, 60);
 key("KeyU");
 assert.equal(emitted.length, 1);
 assert.equal(emitted[0].amount, 30);
-assert.equal(hud().action.textContent, "Silo +30 levels (-30.00M gold)");
+assert.equal(hud().verdict, "Silo +30 levels (-30.00M gold)");
 
 // Not enough gold → nothing sent.
 me._gold = 500000n;
@@ -1497,8 +1538,8 @@ moveToWorld(30, 60);
 key("KeyU");
 assert.equal(emitted.length, 0);
 h = hud();
-assert.equal(h.action.textContent, "Silo: need at least 1.00M gold");
-assert.equal(h.action.dataset.state, "warn");
+assert.equal(h.verdict, "Silo: need at least 1.00M gold");
+assert.equal(h.state, "warn");
 
 // Cursor away from any of my silos.
 me._gold = 100000000n;
@@ -1507,14 +1548,14 @@ tick = 10030;
 moveToWorld(150, 150);
 key("KeyU");
 assert.equal(emitted.length, 0);
-assert.equal(hud().action.textContent, "Silo: hover one of your missile silos");
+assert.equal(hud().verdict, "Silo: hover one of your missile silos");
 
 // Spectating.
 myPlayerState = null;
 tick = 10040;
 moveToWorld(30, 60);
 key("KeyU");
-assert.equal(hud().action.textContent, "Silo: not in a live game");
+assert.equal(hud().verdict, "Silo: not in a live game");
 
 // ===========================================================================
 // 12. Nuke lead marker against a moving transport
@@ -1534,7 +1575,7 @@ moveToWorld(80, 60);
 flushFrames(2);
 h = hud();
 // Silo (40,60) + boat 4 ticks ahead at (84,60): 44 tiles / 10 speed = 4.4 ticks → index 4.
-assert.match(h.coach.textContent, /^Nuke \(r30\): ~[0-9.]+k? enemy · ~[0-9.]+k? yours in blast · lead \+4t for transport$/);
+assert.match(h.detail.text, /^Blast: ~[0-9.]+k? enemy tiles · ~[0-9.]+k? yours$/);
 ctx = overlayCtx();
 assert.ok(ctx.labels().includes("LEAD +4t"), "lead marker labelled 4 tiles ahead");
 const leadStroke = ctx.strokes.find(
@@ -1556,7 +1597,7 @@ assert.equal(ctx.labels().includes("LEAD +4t"), false);
 panel.uiState.ghostStructure = "Hydrogen Bomb";
 moveToWorld(80, 60);
 flushFrames(2);
-assert.match(hud().coach.textContent, /^Nuke \(r100\): .*lead \+4t for transport$/);
+assert.match(hud().detail.text, /^Blast: .*$/);
 
 // No silo → no lead, just the blast estimate.
 resetUnits(11100);
@@ -1572,8 +1613,7 @@ panel.uiState.ghostStructure = "Atom Bomb";
 moveToWorld(80, 60);
 flushFrames(2);
 h = hud();
-assert.match(h.coach.textContent, /^Nuke \(r30\): ~[0-9.]+k? enemy · ~[0-9.]+k? yours in blast$/);
-assert.equal(h.coach.textContent.includes("lead"), false);
+assert.match(h.detail.text, /^Blast: ~[0-9.]+k? enemy tiles · ~[0-9.]+k? yours$/);
 
 // ===========================================================================
 // 13. Shift = betray preview (allied SAMs count as hostile)
@@ -1587,8 +1627,8 @@ addSam({ x: 50, y: 65, ownerID: 1, level: 1 }); // own, ready
 moveToWorld(50, 50);
 flushFrames(2);
 h = hud();
-assert.equal(h.num, "3");
-assert.equal(h.title, "SAMs covering");
+assert.equal(h.verdict, "SAMs can stop 1 warhead");
+assert.equal(h.betray, false);
 assert.deepEqual(
   h.chips.map((c) => [c.side, c.hidden, c.text]),
   [
@@ -1602,16 +1642,9 @@ assert.equal(ctx.totalArcs, 1, "rings: enemy only before Shift");
 
 pressShift();
 h = hud();
-assert.equal(h.title, "SAMs covering · betray");
-assert.equal(h.num, "3");
-assert.deepEqual(
-  h.chips.map((c) => [c.side, c.hidden, c.text]),
-  [
-    ["enemy", false, "2 enemy"],
-    ["allied", true, "0 allied"],
-    ["self", false, "1 yours"],
-  ],
-);
+assert.equal(h.verdict, "SAMs can stop 2 warheads", "the ally's missile now counts against you");
+assert.equal(h.betray, true);
+assert.equal(h.sidesHidden, true, "the verdict already counts them as enemy");
 flushFrames(2);
 ctx = overlayCtx();
 assert.equal(ctx.totalArcs, 2, "rings: allied SAM counts as hostile while Shift is held");
@@ -1620,15 +1653,15 @@ assert.ok(bold && bold.arcs === 2, "both hostile rings covering the cursor are h
 
 releaseShift();
 h = hud();
-assert.equal(h.title, "SAMs covering");
-assert.equal(h.chips[1].hidden, false);
+assert.equal(h.betray, false);
+assert.equal(h.sidesHidden, false, "an ally that could turn on you is worth listing");
 flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 1, "rings return to enemy-only after Shift is released");
 
 // Moving without Shift also clears the modifier.
 pressShift();
 moveToWorld(50, 50);
-assert.equal(hud().chips[0].text, "1 enemy");
+assert.equal(hud().betray, false);
 
 // ===========================================================================
 // 14. In-game toolbar: clickable toggles, betrayal pin, collapse, action buttons
@@ -1660,7 +1693,7 @@ assert.equal(overlayCtx().totalArcs, 0, "rings hidden after toolbar click");
 clickTray("heatmap");
 assert.equal(storageData["openfrontAssistant.heatmap"], "1");
 assert.equal(tray().buttons.heatmap.dataset.on, "1");
-assert.equal(hud().legendSamHidden, false);
+assert.deepEqual(tray().keys, ["heatmap"]);
 assert.ok(overlayCtx().totalRects > 0, "heatmap drawn after toolbar click");
 clickTray("heatmap");
 assert.equal(storageData["openfrontAssistant.heatmap"], "0");
@@ -1670,17 +1703,17 @@ assert.equal(overlayCtx().totalRects, 0);
 // Trade heat toggle.
 clickTray("trade");
 assert.equal(storageData["openfrontAssistant.tradeHeat"], "1");
-assert.equal(hud().legendTradeHidden, false);
+assert.deepEqual(tray().keys, ["trade"]);
 clickTray("trade");
 assert.equal(storageData["openfrontAssistant.tradeHeat"], "0");
 
 // Landing toggle.
 clickTray("landing");
 assert.equal(storageData["openfrontAssistant.landingZones"], "1");
-assert.equal(hud().legendLandingHidden, false);
+assert.deepEqual(tray().keys, ["landing"]);
 clickTray("landing");
 assert.equal(storageData["openfrontAssistant.landingZones"], "0");
-assert.equal(hud().legend.hidden, true, "legend hides once every overlay is off");
+assert.deepEqual(tray().keys, [], "map keys hide once their overlays are off");
 
 // Weak markers toggle.
 clickTray("weak");
@@ -1699,13 +1732,13 @@ clickTray("betray");
 assert.equal(storageData["openfrontAssistant.betrayPinned"], "1");
 assert.equal(tray().buttons.betray.dataset.on, "1");
 h = hud();
-assert.equal(h.title, "SAMs covering · betray");
-assert.equal(h.chips[0].text, "2 enemy");
+assert.equal(h.betray, true);
+assert.equal(h.verdict, "SAMs can stop 2 warheads");
 flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 2, "ally ring joins while betray is pinned");
 clickTray("betray");
 assert.equal(storageData["openfrontAssistant.betrayPinned"], "0");
-assert.equal(hud().title, "SAMs covering");
+assert.equal(hud().betray, false);
 flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 1);
 
@@ -1717,41 +1750,196 @@ clickTray("head");
 assert.equal(tray().body.hidden, false, "toolbar expands again");
 assert.equal(storageData["openfrontAssistant.trayOpen"], "1");
 
-// Toolbar action buttons target the last tile hovered on the map, even after
-// the cursor has moved onto the toolbar itself.
+// The toolbar's action buttons act on the last boat / silo hovered. The cursor
+// has to cross other tiles to get there, so walk it the way a hand would.
 plans.clear();
 emitted.length = 0;
 const trayHostEl = findById("openfront-assistant-tray");
-function moveOntoTray() {
-  for (const fn of win.listeners.pointermove || []) {
-    fn({ clientX: 30, clientY: 300, shiftKey: false, target: trayHostEl });
+let cursorAt = { x: 0, y: 0 };
+function hoverWorld(wx, wy) {
+  cursorAt = worldToScreen(wx, wy);
+  moveTo(cursorAt.x, cursorAt.y);
+}
+function walkToTray(msPerStep = 16) {
+  const to = { x: 216, y: 300 }; // right edge of the toolbar
+  for (let i = 1; i <= 12; i++) {
+    clock += msPerStep;
+    moveTo(
+      cursorAt.x + ((to.x - cursorAt.x) * i) / 12,
+      cursorAt.y + ((to.y - cursorAt.y) * i) / 12,
+    );
   }
+  moveTo(200, 300, { target: trayHostEl });
   flushFrames(2);
 }
-addTransport({ x: 90, y: 90, ownerID: 2, targetTile: ref(110, 90) });
+assert.deepEqual(tray().detail("intercept"), { state: "off", text: "Hover an enemy boat first" });
+assert.deepEqual(tray().detail("silo"), { state: "off", text: "Hover one of your silos first" });
+clickTray("intercept");
+clickTray("silo");
+assert.equal(emitted.length, 0, "greyed-out actions send nothing");
+
+// --- Intercept boat ---
+const farBoat = addTransport({ x: 180, y: 90, ownerID: 2, targetTile: ref(110, 90) });
+addTransport({ x: 100, y: 105, ownerID: 4, targetTile: ref(20, 20) }); // on the way to the toolbar
+bump();
+hoverWorld(180, 90);
+assert.deepEqual(tray().detail("intercept"), { state: "off", text: "No warships available" });
 const bw = addWarship({ x: 80, y: 90 });
 bump();
-moveToWorld(90, 90); // hover the transport on the map
-moveOntoTray();
+assert.deepEqual(tray().detail("intercept"), { state: "ready", text: "Boat from Crimson Horde" });
+walkToTray();
+assert.equal(
+  tray().detail("intercept").text,
+  "Boat from Crimson Horde",
+  "crossing another boat on the way does not steal the target",
+);
+assert.ok(overlayCtx().labels().includes("Intercept boat"), "the target is ringed while you're on the toolbar");
+assert.equal(hud().visible, false, "no tile readout for whatever lies under the toolbar");
 clickTray("intercept");
 assert.equal(emitted.length, 1);
 assert.ok(emitted[0] instanceof FakeMoveWarshipIntent);
-assert.equal(emitted[0].tile, ref(110, 90), "used the last map hover, not the toolbar tile");
+assert.equal(emitted[0].tile, ref(110, 90), "sent to the hovered boat");
 assert.deepEqual([...emitted[0].unitIds], [bw.id]);
-assert.match(hud().action.textContent, /^Sent 1 warship to intercept/);
+h = hud();
+assert.match(h.verdict, /^Sent 1 warship to intercept/);
+assert.match(h.transform, /^translate3d\(224px, /, "feedback sits beside the toolbar, not over it");
 
-emitted.length = 0;
-me._gold = 100000000n;
-const bs = addSilo({ x: 40, y: 100, ownerID: 1 });
+// Resting on another boat does switch the target; a sunk one is forgotten.
+hoverWorld(100, 105);
+clock += 200;
+flushFrames(1);
+assert.equal(tray().detail("intercept").text, "Boat from Green Tribe");
+units.forEach((u) => {
+  if (u.unitType === "Transport" && u !== farBoat) u.isActive = false;
+});
+moveTo(200, 300, { target: trayHostEl });
 bump();
-moveToWorld(40, 100); // hover own silo
-moveOntoTray();
+assert.equal(tray().detail("intercept").state, "off", "the boat is gone, so is the target");
+
+// --- Upgrade silo: shows the price, then asks for a second click ---
+emitted.length = 0;
+me._gold = 12500000n;
+const bs = addSilo({ x: 150, y: 100, ownerID: 1, level: 3 });
+addSilo({ x: 95, y: 115, ownerID: 1, level: 9 }); // on the way to the toolbar
+bump();
+hoverWorld(150, 100);
+walkToTray();
+assert.deepEqual(tray().detail("silo"), { state: "ready", text: "L3 → L15 · 12M gold" });
+clickTray("silo");
+assert.equal(emitted.length, 0, "one click never spends gold");
+assert.deepEqual(tray().detail("silo"), { state: "armed", text: "Click again to spend 12M gold" });
+clock += 150;
+clickTray("silo");
+assert.equal(emitted.length, 0, "an accidental double-click doesn't confirm");
+
+// Gold keeps coming in, but the purchase stays what was shown.
+me._gold = 14000000n;
+clock += 500;
+bump();
 clickTray("silo");
 assert.equal(emitted.length, 1);
 assert.ok(emitted[0] instanceof FakeUpgradeIntent);
 assert.equal(emitted[0].unitId, bs.id);
-assert.equal(emitted[0].amount, 50);
-assert.match(hud().action.textContent, /^Silo \+50 levels/);
+assert.equal(emitted[0].amount, 12, "buys exactly the confirmed amount");
+assert.match(hud().verdict, /^Silo \+12 levels/);
+assert.equal(tray().detail("silo").state, "ready", "each purchase needs its own confirmation");
+
+// The confirmation lapses with time, on leaving, or when the silo changes.
+emitted.length = 0;
+clickTray("silo");
+clock += 4000;
+flushFrames(1);
+assert.equal(tray().detail("silo").state, "ready", "lapses after 4 s");
+clickTray("silo");
+moveTo(400, 300);
+moveTo(200, 300, { target: trayHostEl });
+assert.equal(tray().detail("silo").state, "ready", "lapses when the cursor leaves the toolbar");
+clickTray("silo");
+clock += 500;
+bs.level = 15;
+bump();
+clickTray("silo");
+assert.equal(emitted.length, 0, "a changed silo has to be confirmed afresh");
+assert.equal(tray().detail("silo").text, "Click again to spend 14M gold");
+clock += 500;
+me._gold = 500000n;
+bump();
+assert.deepEqual(tray().detail("silo"), { state: "off", text: "Needs 1M gold" });
+clickTray("silo");
+assert.equal(emitted.length, 0);
+
+// ===========================================================================
+// 14b. Toolbar chrome: collapsed state, tally, dragging, automatic position
+// ===========================================================================
+// Collapsed, the toolbar still says what is on and still warns about nukes.
+assert.equal(tray().count.hidden, true, "open, the buttons already show what is on");
+clickTray("head");
+assert.equal(tray().count.hidden, false);
+assert.equal(tray().count.textContent, "2 on");
+const warned = addNuke({ ownerID: 2, targetX: 50, targetY: 60 });
+bump();
+assert.equal(tray().alert.hidden, false, "nuke alert shows with the toolbar collapsed");
+assert.ok(!tray().body.children.includes(tray().alert), "it lives outside the part that collapses");
+warned.isActive = false;
+bump();
+clickTray("head");
+
+clickTray("tally");
+assert.equal(tray().tallyBody.hidden, true);
+assert.equal(storageData["openfrontAssistant.tallyOpen"], "0");
+clickTray("tally");
+assert.equal(tray().tallyBody.hidden, false);
+
+const at = () => [trayHostEl.style.left, trayHostEl.style.top];
+const settle = () => {
+  clock += 1000;
+  flushFrames(1);
+};
+moveTo(600, 300); // off the toolbar: it only repositions itself when nobody is using it
+settle();
+assert.deepEqual(at(), ["8px", "114px"]);
+leaderboard = { right: 300, bottom: 240 };
+settle();
+assert.deepEqual(at(), ["8px", "248px"], "moves below the leaderboard");
+leaderboard = { right: 300, bottom: 500 };
+settle();
+assert.deepEqual(at(), ["308px", "114px"], "moves beside it when there is no room below");
+moveTo(320, 200, { target: trayHostEl });
+leaderboard = null;
+settle();
+assert.deepEqual(at(), ["308px", "114px"], "never moves under the cursor");
+moveTo(600, 300);
+settle();
+assert.deepEqual(at(), ["8px", "114px"]);
+
+function dragHead(from, to) {
+  const { head } = tray();
+  head.fire("pointerdown", { button: 0, pointerId: 1, clientX: from[0], clientY: from[1] });
+  head.fire("pointermove", { clientX: to[0], clientY: to[1] });
+  head.fire("pointerup", {});
+  head.fire("click", { detail: 1 });
+}
+dragHead([50, 120], [52, 121]);
+assert.equal(tray().body.hidden, true, "a click with a slight wobble still collapses");
+dragHead([50, 120], [50, 120]);
+assert.equal(tray().body.hidden, false);
+dragHead([50, 120], [450, 160]);
+assert.deepEqual(at(), ["408px", "154px"]);
+assert.equal(tray().body.hidden, false, "ending a drag doesn't collapse the toolbar");
+assert.equal(storageData["openfrontAssistant.trayPos"], "408,154");
+leaderboard = { right: 900, bottom: 700 };
+settle();
+assert.deepEqual(at(), ["408px", "154px"], "once dragged, it stays where you put it");
+leaderboard = null;
+dragHead([450, 160], [5000, 5000]);
+assert.deepEqual(at(), ["984px", "392px"], "can't be dragged off-screen");
+win.innerHeight = 420;
+for (const fn of win.listeners.resize || []) fn({});
+assert.deepEqual(at(), ["984px", "12px"], "a shorter window keeps the header reachable");
+win.innerHeight = 800;
+for (const fn of win.listeners.resize || []) fn({});
+assert.deepEqual(at(), ["984px", "392px"], "and it returns when there is room again");
+dragHead([1000, 400], [24, 122]);
 
 // ===========================================================================
 // 15. Tray incoming-nuke alert + toolbar action feedback without a ghost
@@ -1764,7 +1952,7 @@ leaveWindow();
 tick = 13101;
 flushFrames(2);
 assert.equal(hud().visible, false, "no cursor badge with no ghost and no action");
-let al = tray().alert;
+al = tray().alert;
 assert.equal(al.hidden, false, "tray shows the incoming-nuke alert");
 assert.equal(al.textContent, "Incoming: 1 · covered");
 assert.equal(al.dataset.state, "ok");
@@ -1795,7 +1983,7 @@ assert.equal(hud().visible, false, "no tooltip without a ghost");
 key("KeyX");
 h = hud();
 assert.equal(h.visible, true, "action feedback brings the badge up");
-assert.match(h.action.textContent, /^Sent 1 warship to intercept/);
+assert.match(h.verdict, /^Sent 1 warship to intercept/);
 tick += 36;
 refresh();
 assert.equal(hud().visible, false, "badge hides again once the feedback expires");
@@ -1952,16 +2140,11 @@ assert.equal(
   "profit pLabels are off by default",
 );
 
-// Alt+P turns the overlay on; the legend gains a Profits group.
+// Alt+P turns the overlay on and shows its map key.
 key("KeyP");
 assert.equal(storageData["openfrontAssistant.profits"], "1");
 assert.equal(tray().buttons.profits.dataset.on, "1");
-h = hud();
-assert.equal(h.legend.hidden, false);
-assert.equal(h.legendProfitsHidden, false);
-assert.equal(h.legendSamHidden, true);
-assert.equal(h.legendTradeHidden, true);
-assert.equal(h.legendLandingHidden, true);
+assert.deepEqual(tray().keys, ["rings", "profits"]);
 flushFrames(2);
 ctx = overlayCtx();
 assert.equal(
@@ -2081,8 +2264,7 @@ assert.ok(pLabels.includes("Factory L1 · +100.0k/min"), "second stop adds anoth
 clickTray("profits");
 assert.equal(storageData["openfrontAssistant.profits"], "0");
 assert.equal(tray().buttons.profits.dataset.on, "0");
-assert.equal(hud().legendProfitsHidden, true);
-assert.equal(hud().legend.hidden, true, "legend hidden again with every overlay off");
+assert.deepEqual(tray().keys, ["rings"], "its map key goes with it");
 ctx = overlayCtx();
 assert.equal(
   ctx.labels().filter((t) => t.startsWith("Port L") || t.startsWith("Factory L")).length,

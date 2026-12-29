@@ -46,28 +46,29 @@ Join a match and look at the left edge of the screen: a small **Assistant** tool
 
 ### The in-game toolbar
 
-A compact panel sits on the left side of the screen while a match is running. Click the header to collapse/expand it. Every button shows its hotkey on the right, so you never need to remember one.
+A compact panel sits on the left side of the screen while a match is running. Click its header to collapse or expand it, or drag the header to move it; the position is remembered. Until you drag it, it keeps clear of the game's leaderboard. Every button shows its hotkey on the right, so you never need to remember one.
 
-| Button | Default | What clicking it does |
+| Group | Button | What clicking it does |
 | --- | --- | --- |
-| **SAM rings** (`Alt+R`) | off | Enemy SAM range rings, always visible (solid = ready, dashed = reloading, bold = covering your cursor) |
-| **SAM heat** (`Alt+H`) | off | Enemy SAM coverage heatmap |
-| **Trade heat** (`Alt+T`) | off | Trade-traffic heat + rings on hostile trade ships |
-| **Weak targets** (`Alt+W`) | off | Gold markers on the weakest nearby players |
-| **Landings** (`Alt+L`) | off | Safe landing zones on enemy coasts |
-| **Ports & factories** (`Alt+P`) | off | Gold/min labels above every port and factory in view (`Port L3 · +1.2M/min`), so you can see which ones actually make money |
-| **Betray preview** (`Shift`) | off | Pins the betray preview on (same as holding Shift) |
-| **Intercept boat** (`Alt+X`) | – | Sends your nearest 1–2 warships to intercept the last enemy transport you hovered over |
-| **Silo +50** (`Alt+U`) | – | Bulk-upgrades the last own Missile Silo you hovered over by up to 50 levels |
+| Enemy SAMs | **SAM rings** (`Alt+R`) | Enemy SAM range rings, always visible (solid = ready, dashed = reloading, bold = covering your cursor) |
+| | **SAM heat** (`Alt+H`) | Enemy SAM coverage heatmap |
+| | **Betray preview** (`Shift`) | Pins the betray preview on (same as holding Shift) |
+| Attack | **Weak targets** (`Alt+W`) | Gold markers on the weakest nearby players |
+| | **Landings** (`Alt+L`) | Safe landing zones on enemy coasts |
+| Economy | **Trade heat** (`Alt+T`) | Trade-traffic heat + rings on hostile trade ships |
+| | **Ports & factories** (`Alt+P`) | Gold/min labels above every port and factory in view (`Port L3 · +1.2M/min`), so you can see which ones actually make money |
+| Actions | **Intercept boat** (`Alt+X`) | Sends your nearest 1–2 warships to intercept the last enemy transport you hovered over |
+| | **Upgrade silo** (`Alt+U`) | Bulk-upgrades the last own Missile Silo you hovered over by up to 50 levels, after a second click to confirm |
 
-- Active toggles are highlighted blue; states persist per browser.
-- A highlighted **Incoming: N · …** alert appears at the top of the toolbar whenever hostile nukes are heading for you or are under your SAM net (green = covered, amber = covered but reloading / partly covered, red = no SAM cover). This works even with no tooltip active.
-- **Intercept boat** and **Silo +50** act on the last tile you hovered over on the *map*, so you can hover a transport/silo, then move to the toolbar and click the button.
+- Every toggle is off by default. Active ones are highlighted blue and show the key to their map colours; states persist per browser.
+- An **Incoming: N · …** alert appears under the header whenever hostile nukes are heading for you or are under your SAM net (green = covered, amber = covered but reloading / partly covered, red = no SAM cover). It shows even while the toolbar is collapsed, next to a count of the overlays that are on.
+- **Intercept boat** and **Upgrade silo** remember the last boat and silo you *hovered*, so you can hover one, then move to the toolbar and click. Passing over another one on the way doesn't change the target; rest on it for a moment to switch. Each button names its target, and the target gets a cyan ring on the map while your cursor is on the toolbar. A greyed-out button says what it is missing.
+- **Upgrade silo** shows what it will buy (`L3 → L15 · 12M gold`). The first click asks for confirmation, the second buys exactly that. The confirmation lapses after 4 seconds or when you leave the toolbar. The `Alt+U` hotkey still buys right away.
 - Clicking the toolbar never reaches the game's input layer, so it won't place buildings or pan the map.
 
 ### The tally
 
-The bottom of the toolbar keeps a live scorecard for you:
+The bottom of the toolbar keeps a live scorecard for you. Click its title to hide or show it:
 
 ```
 TALLY
@@ -88,34 +89,38 @@ Hover any tally stat for a per-type breakdown (e.g. `Built: City 2, SAM Launcher
 
 The badge follows your cursor **only while you are aiming a nuke (Atom Bomb / Hydrogen Bomb / MIRV), placing any building, or for a few seconds after an action** — during ordinary play it stays hidden. Select a nuke (or start placing a building) and the badge appears at your cursor; deselect and it disappears.
 
+It leads with one verdict for what you are doing, then a few lines that back it up. Supporting lines are neutral unless they carry a warning.
+
 ```
-  3  SAMS COVERING · betray         ← launchers whose range circle contains your cursor
-  ● 2 enemy  ● 1 allied  ● 1 yours  ← who owns them (allied = ally or teammate)
-  4 of 6 missiles ready             ← launchers × level = total missiles; reloading slots subtracted
-  next reload in 4.2s               ← time until the next reloading slot frees up
-  A covering SAM just fired · …     ← a covering SAM launched within the last second
-  Incoming: 2 nukes · covered       ← hostile nukes landing on you / under your SAM net
-  Attack: risky · need ~65% vs …    ← attack odds for the enemy tile under the cursor
-  SAM: +15.4k new area · covers 2 … ← placement coach for the active build ghost
-  Weak: Green Tribe · 8.00k trp …   ← softest nearby non-friendly player
-  Sent 2 warships to intercept · …  ← feedback from Alt+X / Alt+U
-  Heatmap ■1 ■2 ■3+  Landing ■safe ■covered ← legend for the overlays currently on
+  Blocked: 4 of 6 missiles ready         ← verdict: what enemy SAMs can do to a nuke here
+  Send 5+ at once · next reload in 4.2s  ← how to get through, or how long to wait
+  Blast: ~640 enemy tiles · ~120 yours   ← what the nuke would hit
+  Attack: risky · need ~65% vs …         ← ground-attack odds for the tile under the cursor
 ```
 
-Only the relevant rows appear, so the badge is usually 2–4 lines tall. `Shift` held turns the title into `· betray` (see below).
+**Verdict while aiming a nuke**
 
-| Row | Shown when | What it tells you |
+| Verdict | Meaning |
+| --- | --- |
+| `Clear: no enemy SAM here` | No enemy launcher's range covers the tile under your cursor. |
+| `Blocked: 4 of 6 missiles ready` | Enemy missiles that could fire now, out of all the enemy missiles covering the tile (a level-3 launcher holds 3, not 1). Each stops one Atom or Hydrogen Bomb. |
+| `SAMs can stop 4 warheads` | The same for a MIRV: SAMs shoot at its separate warheads, one missile each, so they thin it out rather than block it. |
+| `Open: next SAM ready in 4.2s` | Every covering enemy missile is reloading (`queue[0] + SAMCooldown() − ticks`). |
+
+Only enemy SAMs count, because SAMs ignore nukes from their owner, teammates and allies.
+
+**Supporting lines**
+
+| Line | Shown when | What it tells you |
 | --- | --- | --- |
-| **Top count** | badge active (aiming a nuke / placing a building) | How many SAM Launchers cover the point under your cursor. Red = at least one enemy, green = friendly only, grey = none. |
-| **Chips** | coverage > 0, not spectating | Enemy / allied / yours split. |
-| **Missiles ready** | coverage > 0 | `ready = Σ(level − reloading slots)`. This is the saturation picture: a level-3 launcher holds 3 missiles, not 1. |
-| **Next reload** | any covering SAM is reloading | Countdown to the next free launch slot (`queue[0] + SAMCooldown() − ticks`). When nothing is ready it reads `next missile ready in …`. |
-| **SAM just fired** | a covering SAM launched ≤ 1 s ago | A launcher only fires when a nuke is in the air, so something is being intercepted nearby. |
-| **Incoming** | hostile nukes land on you/allies or under your SAM net | `covered` = at least one friendly SAM covers the landing tile with a ready missile; `covered, reloading` = covered only by reloading SAMs; `no SAM cover` = none. |
-| **Attack** | hovering an enemy-owned tile | `likely win` (your troops × attack % ≥ 1.1 × effective defense), `close fight` (≥ 0.7×), `risky` (needs a higher ratio). The second part gives the % you'd need and the defense it compared against; `(posts)` means defender defense posts (5× defense within 30 tiles) were counted. It uses the attack ratio on your control panel slider. |
-| **Coach** | a build ghost is active | Per-structure placement score for the hovered tile — see [Placement coach](#placement-coach). |
-| **Weak** | a non-friendly player is within 160 tiles | Top target by `(troops+1000) × (1+posts) × (1+distance/100)`; same target is marked `#1` on the map. |
+| **Missiles** | enemy SAMs cover the tile | How many nukes to send at once and when the next enemy missile reloads. `just fired` = a covering enemy SAM launched ≤ 1 s ago. |
+| **SAMs here** | aiming a nuke where an allied SAM also covers, or placing a building | How many launchers cover the tile, split into enemy / allied / yours. An ally's SAM would engage your nuke if you broke the alliance. |
+| **Blast** | Atom / Hydrogen Bomb | Enemy and own tiles in the blast; amber when it would hit more of yours. |
+| **Attack** | hovering an enemy-owned tile, except while placing a building | `likely win` (your troops × attack % ≥ 1.1 × effective defense), `close fight` (≥ 0.7×), `risky` (needs a higher ratio). The second part gives the % you'd need and the defense it compared against; `(posts)` means defender defense posts (5× defense within 30 tiles) were counted. It uses the attack ratio on your control panel slider. |
+| **Weakest** | **Weak targets** is on | The softest nearby player, by `(troops+1000) × (1+posts) × (1+distance/100)`; the same target is marked `#1` on the map. |
 | **Action** | for ~3.5 s after `Alt+X` / `Alt+U` / the toolbar's action buttons | What was sent, or why it couldn't be (no transport under cursor, no warships, not enough gold, …). |
+
+While you place a building the verdict comes from the [placement coach](#placement-coach) instead. A `Betray preview` tag shows while `Shift` is held or the preview is pinned.
 
 Click-through: the badge ignores the pointer entirely, so you can still click the map underneath it.
 
@@ -127,12 +132,12 @@ Hold **Alt** (Option on macOS) and press the letter. Hotkeys are ignored while t
 | --- | --- |
 | `Alt + H` | Toggle the **enemy SAM coverage heatmap** (yellow = 1, orange = 2, red = 3+ covering enemy SAMs). Off by default. |
 | `Alt + R` | Toggle **always-visible enemy range rings**. Off by default. |
-| `Alt + T` | Toggle **trade-traffic heat** (gold cells, recent enemy trade-ship traffic) and dashed gold rings around hostile trade ships in view. Off by default. |
+| `Alt + T` | Toggle **trade-traffic heat** (violet cells, recent enemy trade-ship traffic) and violet rings around hostile trade ships in view. Off by default. |
 | `Alt + W` | Toggle **weakest-nearby-target markers** (gold dashed rings + `#1 name · troops · distance`). Off by default. |
 | `Alt + L` | Toggle **safe landing zones**: enemy coastal cells are shaded green where no enemy SAM covers the cell and no enemy defense post is in range, red otherwise. Off by default. |
 | `Alt + P` | Toggle **port / factory profitability labels**: gold-per-minute over the last 30 s above each port and factory in view. Off by default. |
 | `Alt + X` | While hovering an enemy **Transport** (it gets a cyan ring and `Alt+X intercept` label): send your nearest 1–2 warships to intercept it. A cyan marker shows where they are headed. |
-| `Alt + U` | While hovering one of your **Missile Silos**: bulk-upgrade it by up to 50 levels (as far as your gold allows, 1M gold per level). Press again to go past 50. |
+| `Alt + U` | While hovering one of your **Missile Silos**: bulk-upgrade it by up to 50 levels (as far as your gold allows, 1M gold per level). Press again to go past 50. Unlike the toolbar button, this buys without asking. |
 | Hold `Shift` | **Betray preview**: allied/teammate SAMs are counted as hostile in the badge, rings, heatmap and landing zones. (Or pin it with the toolbar's **Betray preview** button.) |
 
 Every toggle is off on first install and remembered per browser (`localStorage`); the same toggles are on the toolbar, so hotkeys are optional.
@@ -142,46 +147,46 @@ Every toggle is off on first install and remembered per browser (`localStorage`)
 ### Common situations
 
 **I'm about to nuke a tile.**
-Select a nuke so you are aiming it (ghost follows the cursor) — the cursor badge appears. Read the top count and the chips: if enemy launchers cover the target, look at `X of Y missiles ready`. If you can throw more nukes at once than there are ready missiles, you'll saturate the net. The reload countdown tells you how long until the next slot frees up if you'd rather wait. Turn on **SAM heat** (`Alt+H` or the toolbar) to see how deep into the SAM belt the target sits, and hold `Shift` (or pin **Betray preview**) if the target belongs to an ally you're about to betray — their SAMs will engage your nuke once the alliance breaks.
+Select a nuke so you are aiming it (ghost follows the cursor) — the cursor badge appears. The verdict says whether enemy SAMs can stop it. If it says `Blocked`, the next line tells you how many nukes to throw at once to saturate the net, and how long until another enemy missile reloads. `Open` means every covering missile is reloading, so you have until the countdown ends. Turn on **SAM heat** (`Alt+H` or the toolbar) to see how deep into the SAM belt the target sits, and hold `Shift` (or pin **Betray preview**) if the target belongs to an ally you're about to betray — their SAMs will engage your nuke once the alliance breaks.
 
 **I'm nuking a moving transport.**
 Start placing an Atom or Hydrogen bomb (the ghost follows the cursor). Move the cursor near an enemy transport: a cyan dashed circle + crosshair appears at the **lead point** (where the transport will be when a nuke aimed there lands) with a label like `LEAD +4t`, and a dashed line connects the boat to it. Click the lead marker. With `Hydrogen Bomb` the cyan circle is its full 100-tile blast radius. If no friendly silo exists, only the blast estimate is shown.
 
 **A nuke is heading for me.**
-The toolbar's **Incoming: N · …** alert lights up as soon as a hostile nuke targets your or allied land (or lands under your SAM net): green = covered with a ready SAM, amber = covered but reloading / only some covered, red = no SAM cover. While aiming a nuke the cursor badge shows the same line too. Turn on **SAM rings** (`Alt+R`) to see which of your/allied SAMs are ready (solid) vs reloading (dashed).
+The toolbar's **Incoming: N · …** alert lights up as soon as a hostile nuke targets your or allied land (or lands under your SAM net): green = covered with a ready SAM, amber = covered but reloading / only some covered, red = no SAM cover. It shows even while the toolbar is collapsed.
 
 **Who should I attack early?**
-The `Weak:` row names the softest nearby player (few troops, few defense posts, close), and the gold `#1…#3` markers on the map show where they are (turn on **Weak targets** with `Alt+W` or the toolbar). Hover a border tile of theirs while aiming a nuke: the `Attack:` row tells you whether your current attack ratio wins, or the % you need. Tile up your slider, or use a larger push.
+Turn on **Weak targets** (`Alt+W` or the toolbar): the gold `#1…#3` markers on the map show the softest nearby players (few troops, few defense posts, close), and the badge's `Weakest:` line names the first. Hover a border tile of theirs while aiming a nuke: the `Attack:` line tells you whether your current attack ratio wins, or the % you need. Tile up your slider, or use a larger push.
 
 **I'm placing a building.**
 
 <a id="placement-coach"></a>
-With a structure ghost active, hover a tile and read the coach row:
+With a structure ghost active, hover a tile and read the badge:
 
-| Ghost | Coach row | Map effect |
+| Ghost | Verdict and detail | Map effect |
 | --- | --- | --- |
-| SAM Launcher | `SAM: +15.4k new area · covers 2 structures` (area outside existing friendly SAM coverage, plus your silos/ports/cities/factories it would newly protect; `fully overlapped — no gain` if nothing new) | Newly covered area is shaded green inside a dashed green range circle |
+| SAM Launcher | `SAM: +15.4k new area` / `Newly protects 2 structures` (area outside existing friendly SAM coverage, plus your silos/ports/cities/factories it would newly protect; `SAM: no new coverage` if nothing new) | Newly covered area is shaded green inside a dashed green range circle |
 | Defense Post | `Post: +N frontier tiles defended` (your border tiles in range 30 not already covered by your other posts) | – |
-| Missile Silo | `Silo: under 2 friendly SAMs · enemy ~40 tiles` (or `NOT under SAM cover`) | – |
-| Port | `Port: M trade ships within 60 · N foreign ports within 100` | – |
-| City / Factory | `City: ~12 tiles from border` (amber when closer than 20) | – |
-| Atom / Hydrogen Bomb | `Nuke (r30): ~640 enemy · ~120 yours in blast` (green if more enemy than your own tiles, amber if not) | Lead marker for transports (above) |
-| Transport | `Landing: 1 enemy SAM · 1 defense post` (green when the landing tile is clear) | – |
+| Missile Silo | `Silo: under 2 friendly SAMs` or `Silo: no SAM cover` / `Nearest enemy ~40 tiles away` | – |
+| Port | `Port: 3 trade ships nearby` (within 60 tiles) / `2 foreign ports within 100 tiles` | – |
+| City / Factory | `City: safely inland` or `City: close to border` (closer than 20 tiles, amber) / `~12 tiles from border` | – |
+| Atom / Hydrogen Bomb | The nuke verdict above / `Blast: ~640 enemy tiles · ~120 yours` (amber if it hits more of yours) | Lead marker for transports (above) |
+| Transport | `Landing: undefended` or `Landing: defended` / `1 enemy SAM · 1 defense post` | – |
 
 **I want to see which ports and factories actually make money.**
 Turn on **Ports & factories** (`Alt+P` or the toolbar). Every port and factory in view gets a label above it such as `Port L3 · +1.2M/min` or `Factory L2 · +340k/min` — the gold it brought its owner over the last 30 seconds, shown as gold per minute. Green ≥ 150k/min, yellow any income, grey 0. Use it to decide which ports to upgrade or protect, which foreign ports are worth capturing, and which factories have real train traffic; idle ones read `0/min`.
 
 **I want to land boats somewhere safe.**
-Turn on **Landings** (`Alt+L` or the toolbar): enemy coastal cells light up green where no enemy SAM reaches and no enemy defense post sits within 30 tiles, red otherwise. Use it to pick a landing beach; with a Transport ghost active the coach gives the same verdict for the hovered tile.
+Turn on **Landings** (`Alt+L` or the toolbar): enemy coastal cells light up green where no enemy SAM reaches and no enemy defense post sits within 30 tiles, red with diagonal hatching otherwise. Use it to pick a landing beach; with a Transport ghost active the coach gives the same verdict for the hovered tile.
 
 **I want to pirate trade.**
-Turn on **Trade heat** (`Alt+T` or the toolbar): gold cells are cells where enemy trade ships have recently passed (16-tile cells, density fades in a few seconds), and every hostile trade ship currently in view gets a dashed gold ring. Move a warship to the brightest lane.
+Turn on **Trade heat** (`Alt+T` or the toolbar): violet cells are where enemy trade ships have recently passed (16-tile cells, density fades in a few seconds), and every hostile trade ship currently in view gets a violet ring. Move a warship to the brightest lane.
 
 **An enemy transport is crossing my waters.**
-Hover it — a cyan ring and `Alt+X intercept` label confirm it's targeted. Press `Alt+X` (or click **Intercept boat** in the toolbar — the button remembers the last map tile you hovered): your nearest 1–2 warships are ordered to the transport's planned position ~4 seconds ahead (or its landing tile if no plan is known), and a cyan `intercept` marker marks the spot for a few seconds. The action row confirms with `Sent 2 warships to intercept · boat there in ~4.0s`.
+Hover it — a cyan ring and `Alt+X intercept` label confirm it's targeted. Press `Alt+X` (or click **Intercept boat** in the toolbar — the button remembers the last enemy boat you hovered): your nearest 1–2 warships are ordered to the transport's planned position ~4 seconds ahead (or its landing tile if no plan is known), and a cyan `intercept` marker marks the spot for a few seconds. The action row confirms with `Sent 2 warships to intercept · boat there in ~4.0s`.
 
 **I want more than 50 nukes in one salvo.**
-A Missile Silo holds as many missiles as its level. The UI caps one upgrade action at 50 levels (`MAX_UPGRADE_AMOUNT`), but there is no level cap. Hover your silo and press `Alt+U` (or click **Silo +50** in the toolbar) once per 50 levels: level 100 after two presses = 100 missiles = 100 nukes launchable at once. Each level costs 1M gold; nukes still cost their own price when fired. The action row shows exactly how many levels were bought and what it cost.
+A Missile Silo holds as many missiles as its level. The UI caps one upgrade action at 50 levels (`MAX_UPGRADE_AMOUNT`), but there is no level cap. Hover your silo and press `Alt+U` (or use **Upgrade silo** in the toolbar) once per 50 levels: level 100 after two presses = 100 missiles = 100 nukes launchable at once. Each level costs 1M gold; nukes still cost their own price when fired. The action row shows exactly how many levels were bought and what it cost.
 
 **A SAM is upgrading.**
 A label appears above it (`L1→L2 4.2s`, green = yours, yellow = allied, red = enemy), and its range circle grows in real time so coverage counts stay accurate during the upgrade.
@@ -194,12 +199,13 @@ A label appears above it (`L1→L2 4.2s`, green = yours, yellow = allied, red = 
 | --- | --- | --- |
 | Enemy range rings | `Alt+R` or toolbar **SAM rings** (off by default) | Solid red ring = ready launcher. Dashed dim red = all its missiles are reloading. Bright, thick red = this SAM is covering your cursor. While `Shift` is held (or betray is pinned), allied rings join in. Drawn under the game's HUD. |
 | SAM heatmap | `Alt+H` or toolbar **SAM heat** (off by default) | Cells at least ~12 px; yellow = 1, orange = 2, red = 3+ covering enemy SAMs. |
-| Trade traffic | `Alt+T` or toolbar **Trade heat** (off by default) | Gold cells = recent enemy trade-ship traffic; dashed gold circles = hostile trade ships in view. |
+| Trade traffic | `Alt+T` or toolbar **Trade heat** (off by default) | Violet cells = recent enemy trade-ship traffic; violet rings = hostile trade ships in view. |
 | Weak targets | `Alt+W` or toolbar **Weak targets** (off by default) | Dashed gold rings with `#rank name · troops · distance` labels for up to 3 players. |
-| Safe landing zones | `Alt+L` or toolbar **Landings** (off by default) | Green enemy coast cells = undefended (no enemy SAM, no enemy defense post within 30 tiles); red = defended. |
+| Safe landing zones | `Alt+L` or toolbar **Landings** (off by default) | Green enemy coast cells = undefended (no enemy SAM, no enemy defense post within 30 tiles); red with diagonal hatching = defended. |
 | Port / factory profits | `Alt+P` or toolbar **Ports & factories** (off by default) | Label above each port/factory: `Port L2 · +120k/min`. Green = ≥ 150k/min, yellow = some income, grey = 0. Rolling 30 s window. |
 | SAM placement gain | automatic while placing a SAM Launcher | Green shaded cells = area the new SAM would add beyond existing friendly coverage; dashed green circle = its range. |
 | Upgrade timers | automatic | `L1→L2 4.2s` above upgrading SAMs. |
+| Action targets | cursor on the toolbar | Cyan rings on the boat and silo the action buttons will act on. |
 | Transport hover / intercept target | automatic / last `Alt+X` | Cyan ring + `Alt+X intercept` on the hovered transport; cyan dashed circle + crosshair `intercept` where the warships are sent. |
 | Nuke lead marker | automatic while placing Atom/Hydrogen bomb near an enemy transport | Cyan dashed blast circle + crosshair at the aim point, dashed line from the boat, label `LEAD +Nt`. |
 
@@ -239,9 +245,11 @@ The constants are at the top of `openfront-assistant.user.js`. Edit in Tampermon
 | `LEAD_SEARCH_RADIUS` | 90 | transport must be this close (tiles) to the cursor for a nuke-lead marker |
 | `SILO_LEVEL_COST` / `SILO_BULK_MAX` | 1000000 / 50 | silo gold per level, max levels per `Alt+U` press |
 | `TRADE_HEAT_CELL` / `TRADE_HEAT_DECAY` | 16 / 0.985 | trade heat cell size (tiles) and per-tick decay |
-| `LAUNCH_ALERT_TICKS` | 10 | how long the "SAM just fired" alert stays up |
+| `LAUNCH_ALERT_TICKS` | 10 | how long `just fired` stays up |
+| `HOVER_DWELL_MS` | 150 | how long to hover another boat/silo before the toolbar's actions switch to it |
+| `SILO_CONFIRM_MS` | 4000 | how long the **Upgrade silo** confirmation waits for the second click |
 
-`TOOLTIP_ONLY_WHILE_AIMING` lives at the top of the script too. Toggles and layout are stored in `localStorage` under `openfrontAssistant.heatmap`, `openfrontAssistant.rings`, `openfrontAssistant.tradeHeat`, `openfrontAssistant.weakMarkers`, `openfrontAssistant.landingZones`, `openfrontAssistant.profits`, `openfrontAssistant.betrayPinned`, `openfrontAssistant.trayOpen` (`"1"` / `"0"`). Every toggle defaults to off except `trayOpen` (the toolbar starts expanded). Clear the keys to reset to defaults.
+`TOOLTIP_ONLY_WHILE_AIMING` lives at the top of the script too. Toggles and layout are stored in `localStorage` under `openfrontAssistant.heatmap`, `openfrontAssistant.rings`, `openfrontAssistant.tradeHeat`, `openfrontAssistant.weakMarkers`, `openfrontAssistant.landingZones`, `openfrontAssistant.profits`, `openfrontAssistant.betrayPinned`, `openfrontAssistant.trayOpen`, `openfrontAssistant.tallyOpen` (`"1"` / `"0"`) and `openfrontAssistant.trayPos` (`"x,y"`, set once you drag the toolbar). Every toggle defaults to off except `trayOpen` and `tallyOpen` (both start expanded). Clear the keys to reset to defaults.
 
 ---
 
@@ -251,7 +259,7 @@ The constants are at the top of `openfront-assistant.user.js`. Edit in Tampermon
 - **No tooltip while moving the mouse.** Expected: the cursor badge only appears while you're aiming a nuke or placing a building (or right after an action). The toolbar and overlays always work. Set `TOOLTIP_ONLY_WHILE_AIMING = false` at the top of the script if you want it everywhere again.
 - **Everything looks empty after first install.** All overlays start off; switch them on from the toolbar or with the hotkeys.
 - **The tally counts look off.** The tally starts tracking when the script loads (existing own buildings count once as built), resets on each new game, and only credits "destroyed" when the kill is clearly yours (tile you just took, or a building inside your nuke's blast).
-- **The badge always shows 0 for SAMs.** The lobby has SAM Launchers disabled as a modifier, or no SAM is in range — try `Alt+H`/`Alt+R` to see where SAMs actually are.
+- **The badge always says no enemy SAM.** The lobby has SAM Launchers disabled as a modifier, or no SAM is in range — try `Alt+H`/`Alt+R` to see where SAMs actually are.
 - **`Alt+X` or `Alt+U` says "command unavailable".** The script discovers the game's internal intent classes from the EventBus listener list; a game update changed something. Open DevTools (F12 → Console) — the script only logs `[OpenFront Assistant] …` on failure.
 - **An overlay is misaligned after a game update.** The script reads `document.querySelector("control-panel").game` / `.uiState` / `.eventBus` and `window.__webglView.renderer.camera`. If the game renames these, the badge hides or the overlay disappears rather than throwing.
 - **Does it work in replays?** Partly: coverage, missiles, upgrade timers and the SAM overlays work, but there is no "my player", so chips, attack, weak targets, incoming nukes, trade rings, landing zones and actions are hidden or inactive.

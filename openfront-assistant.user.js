@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OpenFront Assistant
 // @namespace    local.openfront.assistant
-// @version      5.0.0
+// @version      6.0.0
 // @description  OpenFront tactical helper with an in-game toolbar: SAM coverage with saturation + reload countdown, enemy SAM heatmap, enemy range rings, incoming-nuke check, attack estimator, weakest nearby targets, placement coach, trade-traffic heat, landing zones, port/factory profit labels, transport intercept & nuke-lead markers, mega-silo upgrades, and a built/captured/destroyed/lost tally.
 // @homepageURL  https://github.com/goldflag/openfront-assistant
 // @supportURL   https://github.com/goldflag/openfront-assistant/issues
@@ -47,6 +47,8 @@
   const STORE_PROFITS = "openfrontAssistant.profits";
   const STORE_BETRAY = "openfrontAssistant.betrayPinned";
   const STORE_TRAY_OPEN = "openfrontAssistant.trayOpen";
+  const STORE_TALLY_OPEN = "openfrontAssistant.tallyOpen";
+  const STORE_TRAY_POS = "openfrontAssistant.trayPos"; // "x,y" once dragged
 
   const RING_READY = "rgba(255, 92, 92, 0.5)";
   const RING_RELOADING = "rgba(255, 92, 92, 0.3)";
@@ -62,9 +64,10 @@
     ghostRing: "rgba(126, 231, 135, 0.8)",
     weak: "rgba(255, 209, 102, 0.9)",
     weakText: "#ffd166",
-    tradeShip: "rgba(255, 209, 102, 0.9)",
+    tradeShip: "rgba(211, 170, 255, 0.95)",
     landSafe: "rgba(86, 211, 100, 0.32)",
     landRisky: "rgba(255, 92, 92, 0.34)",
+    landHatch: "rgba(255, 170, 170, 0.95)",
     cyan: "rgba(90, 200, 255, 0.95)",
     cyanSoft: "rgba(90, 200, 255, 0.7)",
     cyanFill: "rgba(90, 200, 255, 0.1)",
@@ -108,7 +111,15 @@
   const LEAD_SEARCH_RADIUS = 90; // tiles from cursor to look for a transport to lead
   const SILO_LEVEL_COST = 1_000_000; // missile silo cost per level (EngineConfig)
   const SILO_BULK_MAX = 50; // MAX_UPGRADE_AMOUNT: levels per upgrade intent
-  const LAUNCH_ALERT_TICKS = 10; // "covering SAM just fired" stays up for ~1 s
+  const LAUNCH_ALERT_TICKS = 10; // "just fired" stays up for ~1 s
+
+  const TRAY_WIDTH = 208; // toolbar width (px)
+  const TRAY_MARGIN = 8; // toolbar: keep-out distance from the viewport edges
+  const BOAT_HOVER_RADIUS = 8; // tiles: this close to a transport counts as hovering it
+  const SILO_HOVER_RADIUS = 10; // tiles: same for your missile silos
+  const HOVER_DWELL_MS = 150; // hover this long to switch a toolbar action's target
+  const SILO_CONFIRM_MS = 4000; // the second "Upgrade silo" click must come within this
+  const DOUBLE_CLICK_MS = 400; // ...but not this soon: that's an accidental double-click
 
   // For local development, add match lines such as:
   // @match        http://localhost:3000/*
@@ -174,88 +185,56 @@
   style.textContent = `
     .card {
       box-sizing: border-box;
-      min-width: 132px;
-      max-width: 300px;
+      width: max-content;
+      max-width: 280px;
       padding: 8px 11px 9px;
       border-radius: 10px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       background: rgba(10, 13, 20, 0.9);
       box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
-      color: #e6edf3;
-      font: 600 12px/1.3 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      white-space: nowrap;
+      color: #b3bdc9;
+      font: 500 11.5px/1.35 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
       user-select: none;
       -webkit-user-select: none;
     }
-    .top { display: flex; align-items: baseline; gap: 7px; }
-    .num { font-size: 24px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
-    .num[data-state="none"] { color: #8b949e; }
-    .num[data-state="friendly"] { color: #56d364; }
-    .num[data-state="enemy"] { color: #ff6b6b; }
-    .title { font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: #9aa4b2; }
-    .row { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; }
+    .verdict { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; line-height: 1.25; color: #e6edf3; }
+    .verdict[data-state="ok"] { color: #7ee787; }
+    .verdict[data-state="partial"], .verdict[data-state="warn"] { color: #e3b341; }
+    .verdict[data-state="danger"] { color: #ff8b8b; }
+    .tag { flex: none; padding: 0 5px; border: 1px solid rgba(227, 179, 65, 0.55); border-radius: 4px; font-size: 10px; font-weight: 600; line-height: 1.5; color: #e3b341; }
+    .tag[hidden] { display: none; }
+    /* Supporting lines stay neutral; only a problem gets a colour. */
+    .row { margin-top: 4px; }
     .row[hidden] { display: none; }
-    .wrap { white-space: normal; }
-    .chip { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+    .row[data-state="partial"], .row[data-state="warn"] { color: #e3b341; }
+    .row[data-state="danger"] { color: #ff8b8b; }
+    .action { font-weight: 600; }
+    .action[data-state="ok"] { color: #7ee787; }
+    .sides { display: flex; flex-wrap: wrap; gap: 2px 9px; }
+    .chip { display: inline-flex; align-items: center; gap: 5px; }
     .chip[hidden] { display: none; }
     .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-    .chip.enemy { color: #ff8b8b; }
     .chip.enemy .dot { background: #ff5c5c; }
-    .chip.allied { color: #e3c55f; }
     .chip.allied .dot { background: #e3b341; }
-    .chip.self { color: #7ee787; }
     .chip.self .dot { background: #3fb950; }
-    .status { color: #8b949e; font-weight: 600; }
-    .status[data-state="ok"] { color: #7ee787; }
-    .status[data-state="partial"] { color: #e3b341; }
-    .reload { color: #e3b341; font-weight: 600; }
-    .fired { color: #ffb86b; font-weight: 700; }
-    .incoming { color: #8b949e; font-weight: 700; }
-    .incoming[data-state="ok"] { color: #7ee787; }
-    .incoming[data-state="partial"] { color: #e3b341; }
-    .incoming[data-state="danger"] { color: #ff8b8b; }
-    .attack { font-weight: 700; color: #e6edf3; }
-    .attack[data-state="ok"] { color: #7ee787; }
-    .attack[data-state="partial"] { color: #e3b341; }
-    .attack[data-state="danger"] { color: #ff8b8b; }
-    .coach { font-weight: 600; color: #a5d6ff; }
-    .coach[data-state="ok"] { color: #7ee787; }
-    .coach[data-state="warn"] { color: #e3b341; }
-    .weak { font-weight: 600; color: #ffd166; }
-    .action { font-weight: 600; color: #a5d6ff; }
-    .action[data-state="ok"] { color: #7ee787; }
-    .action[data-state="warn"] { color: #e3b341; }
-    .legend { align-items: center; gap: 5px 10px; color: #9aa4b2; font-weight: 600; }
-    .legend .grp { display: inline-flex; align-items: center; gap: 5px; }
-    .legend .grp[hidden] { display: none; }
-    .legend .lbl { margin-right: 2px; }
-    .legend .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
-    .legend .s1 { background: rgba(255, 214, 102, 0.75); }
-    .legend .s2 { background: rgba(255, 138, 76, 0.85); }
-    .legend .s3 { background: rgba(255, 77, 79, 0.95); }
-    .legend .st { background: rgba(255, 190, 70, 0.85); }
-    .legend .sl { background: rgba(86, 211, 100, 0.85); }
-    .legend .sr { background: rgba(255, 92, 92, 0.85); }
-    .legend .sh { background: #56d364; }
-    .legend .sm { background: #e3c55d; }
-    .legend .sn { background: #8b949e; }
   `;
   shadow.appendChild(style);
 
   const card = document.createElement("div");
   card.className = "card";
 
-  const top = document.createElement("div");
-  top.className = "top";
-  const numEl = document.createElement("span");
-  numEl.className = "num";
-  numEl.textContent = "0";
-  numEl.dataset.state = "none";
-  const titleEl = document.createElement("span");
-  titleEl.className = "title";
-  titleEl.textContent = "SAMs covering";
-  top.appendChild(numEl);
-  top.appendChild(titleEl);
+  // One verdict for what the player is doing, then a few supporting lines.
+  const verdictEl = document.createElement("div");
+  verdictEl.className = "verdict";
+  const verdictText = document.createElement("span");
+  verdictText.className = "vtext";
+  const betrayTag = document.createElement("span");
+  betrayTag.className = "tag";
+  betrayTag.textContent = "Betray preview";
+  betrayTag.hidden = true;
+  verdictEl.appendChild(verdictText);
+  verdictEl.appendChild(betrayTag);
 
   function makeChip(cls) {
     const chip = document.createElement("span");
@@ -272,122 +251,33 @@
   const alliedChip = makeChip("allied");
   const selfChip = makeChip("self");
 
-  const breakdownEl = document.createElement("div");
-  breakdownEl.className = "row";
-  breakdownEl.hidden = true;
-  breakdownEl.appendChild(enemyChip.chip);
-  breakdownEl.appendChild(alliedChip.chip);
-  breakdownEl.appendChild(selfChip.chip);
-
   function makeRow(cls) {
     const el = document.createElement("div");
     el.className = "row " + cls;
     el.hidden = true;
     return el;
   }
-  const statusEl = makeRow("status");
-  const reloadEl = makeRow("reload");
-  const firedEl = makeRow("fired");
-  const incomingEl = makeRow("incoming");
-  const attackEl = makeRow("attack wrap");
-  const coachEl = makeRow("coach wrap");
-  const weakEl = makeRow("weak wrap");
-  const actionEl = makeRow("action wrap");
+  const sidesEl = makeRow("sides");
+  const sidesLbl = document.createElement("span");
+  sidesLbl.textContent = "SAMs here:";
+  sidesEl.appendChild(sidesLbl);
+  sidesEl.appendChild(enemyChip.chip);
+  sidesEl.appendChild(alliedChip.chip);
+  sidesEl.appendChild(selfChip.chip);
+  const missilesEl = makeRow("missiles");
+  const detailEl = makeRow("detail");
+  const attackEl = makeRow("attack");
+  const weakEl = makeRow("weak");
+  const actionEl = makeRow("action");
 
-  // Legend row: SAM heat swatches + trade-traffic swatch, each shown only while
-  // its overlay is enabled.
-  const legendEl = document.createElement("div");
-  legendEl.className = "row legend";
-  const legendSam = document.createElement("span");
-  legendSam.className = "grp";
-  const legendLbl = document.createElement("span");
-  legendLbl.className = "lbl";
-  legendLbl.textContent = "Heatmap";
-  legendSam.appendChild(legendLbl);
-  for (let i = 1; i <= 3; i++) {
-    const sw = document.createElement("span");
-    sw.className = "sw s" + i;
-    const label = document.createElement("span");
-    label.textContent = i === 3 ? "3+" : String(i);
-    legendSam.appendChild(sw);
-    legendSam.appendChild(label);
-  }
-  const legendTrade = document.createElement("span");
-  legendTrade.className = "grp";
-  const tradeSw = document.createElement("span");
-  tradeSw.className = "sw st";
-  const tradeLbl = document.createElement("span");
-  tradeLbl.textContent = "Trade traffic";
-  legendTrade.appendChild(tradeSw);
-  legendTrade.appendChild(tradeLbl);
-  const legendLanding = document.createElement("span");
-  legendLanding.className = "grp";
-  const landLbl = document.createElement("span");
-  landLbl.className = "lbl";
-  landLbl.textContent = "Landing";
-  const landSafeSw = document.createElement("span");
-  landSafeSw.className = "sw sl";
-  const landSafeLbl = document.createElement("span");
-  landSafeLbl.textContent = "safe";
-  const landRiskySw = document.createElement("span");
-  landRiskySw.className = "sw sr";
-  const landRiskyLbl = document.createElement("span");
-  landRiskyLbl.textContent = "covered";
-  legendLanding.appendChild(landLbl);
-  legendLanding.appendChild(landSafeSw);
-  legendLanding.appendChild(landSafeLbl);
-  legendLanding.appendChild(landRiskySw);
-  legendLanding.appendChild(landRiskyLbl);
-  const legendProfits = document.createElement("span");
-  legendProfits.className = "grp";
-  const profitsLbl = document.createElement("span");
-  profitsLbl.className = "lbl";
-  profitsLbl.textContent = "Profits";
-  const profitsHighSw = document.createElement("span");
-  profitsHighSw.className = "sw sh";
-  const profitsHighLbl = document.createElement("span");
-  profitsHighLbl.textContent = "≥150k/m";
-  const profitsMidSw = document.createElement("span");
-  profitsMidSw.className = "sw sm";
-  const profitsMidLbl = document.createElement("span");
-  profitsMidLbl.textContent = "some";
-  const profitsZeroSw = document.createElement("span");
-  profitsZeroSw.className = "sw sn";
-  const profitsZeroLbl = document.createElement("span");
-  profitsZeroLbl.textContent = "0";
-  legendProfits.appendChild(profitsLbl);
-  legendProfits.appendChild(profitsHighSw);
-  legendProfits.appendChild(profitsHighLbl);
-  legendProfits.appendChild(profitsMidSw);
-  legendProfits.appendChild(profitsMidLbl);
-  legendProfits.appendChild(profitsZeroSw);
-  legendProfits.appendChild(profitsZeroLbl);
-  legendEl.appendChild(legendSam);
-  legendEl.appendChild(legendTrade);
-  legendEl.appendChild(legendLanding);
-  legendEl.appendChild(legendProfits);
-
-  card.appendChild(top);
-  card.appendChild(breakdownEl);
-  card.appendChild(statusEl);
-  card.appendChild(reloadEl);
-  card.appendChild(firedEl);
-  card.appendChild(incomingEl);
+  card.appendChild(verdictEl);
+  card.appendChild(sidesEl);
+  card.appendChild(missilesEl);
+  card.appendChild(detailEl);
   card.appendChild(attackEl);
-  card.appendChild(coachEl);
   card.appendChild(weakEl);
   card.appendChild(actionEl);
-  card.appendChild(legendEl);
   shadow.appendChild(card);
-
-  function updateLegend() {
-    legendSam.hidden = !heatmapOn;
-    legendTrade.hidden = !tradeHeatOn;
-    legendLanding.hidden = !landingOn;
-    legendProfits.hidden = !profitsOn;
-    legendEl.hidden = !heatmapOn && !tradeHeatOn && !landingOn && !profitsOn;
-  }
-  updateLegend();
 
   // ---------------------------------------------------------------------------
   // Map overlay canvas (heatmap + rings + markers), under the game's HUD
@@ -417,9 +307,8 @@
   const trayHost = document.createElement("div");
   trayHost.id = "openfront-assistant-tray";
   trayHost.style.position = "fixed";
-  trayHost.style.left = "8px";
-  trayHost.style.top = "38%";
-  trayHost.style.transform = "translateY(-50%)";
+  trayHost.style.left = TRAY_MARGIN + "px";
+  trayHost.style.top = TRAY_MARGIN + "px";
   trayHost.style.zIndex = "150";
   trayHost.style.pointerEvents = "auto";
 
@@ -428,14 +317,18 @@
   trayStyle.textContent = `
     .tray {
       box-sizing: border-box;
-      width: 158px;
+      display: flex;
+      flex-direction: column;
+      width: ${TRAY_WIDTH}px;
+      max-height: calc(100vh - ${TRAY_MARGIN * 2}px);
       padding: 6px;
       border-radius: 10px;
       border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(10, 13, 20, 0.88);
+      background: rgba(10, 13, 20, 0.9);
       box-shadow: 0 6px 22px rgba(0, 0, 0, 0.4);
       color: #e6edf3;
-      font: 600 11px/1.3 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font: 600 11px/14px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-variant-numeric: tabular-nums;
       user-select: none;
       -webkit-user-select: none;
     }
@@ -445,98 +338,155 @@
       color: inherit;
       cursor: pointer;
       margin: 0;
+      text-align: left;
+      transition: background-color 120ms ease-out, border-color 120ms ease-out;
     }
-    .head {
-      width: 100%;
+    button:focus-visible { outline: 2px solid #58a6ff; outline-offset: 1px; }
+
+    .head, .tally-head {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      padding: 3px 6px;
-      border: 1px solid transparent;
+      gap: 7px;
+      width: 100%;
+      padding: 3px 7px;
+      border: 0;
       border-radius: 6px;
       background: transparent;
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #9aa4b2;
     }
-    .head:hover { background: rgba(255, 255, 255, 0.06); }
-    .head .chev { font-size: 10px; }
-    .body { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
-    .body[hidden] { display: none; }
-    .btn {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      width: 100%;
-      padding: 4px 6px;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 6px;
-      background: rgba(255, 255, 255, 0.035);
-      text-align: left;
-    }
-    .btn:hover { background: rgba(255, 255, 255, 0.1); }
-    .btn[data-on="1"] {
-      background: rgba(88, 166, 255, 0.22);
-      border-color: rgba(88, 166, 255, 0.65);
-      color: #ffffff;
-    }
-    .btn kbd {
-      font: 600 9px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      color: #8b949e;
-      white-space: nowrap;
-    }
-    .btn[data-on="1"] kbd { color: #c9e3ff; }
+    .head { flex: none; cursor: grab; touch-action: none; font-size: 12px; font-weight: 700; }
+    .tray[data-dragging="1"] .head { cursor: grabbing; }
+    .head:hover, .tally-head:hover { background: rgba(255, 255, 255, 0.07); }
+    .grip { flex: none; width: 6px; height: 10px; background: radial-gradient(circle, #8b949e 1px, transparent 1.2px) 0 0 / 3px 3.33px; }
+    .count { padding: 0 6px; border-radius: 8px; background: rgba(88, 166, 255, 0.24); color: #c9e3ff; font-size: 10px; font-weight: 600; line-height: 1.6; }
+    .count[hidden] { display: none; }
+    .chev { flex: none; width: 5px; height: 5px; margin: 0 2px 0 auto; border: solid #9aa4b2; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform 120ms ease-out; }
+    [data-open="1"] > .chev { transform: translateY(-1px) rotate(45deg); }
+
     .alert {
-      padding: 4px 6px;
+      flex: none;
+      margin-top: 4px;
+      padding: 4px 7px;
       border-radius: 6px;
-      background: rgba(255, 138, 76, 0.18);
-      border: 1px solid rgba(255, 138, 76, 0.5);
+      border: 1px solid rgba(227, 179, 65, 0.55);
+      background: rgba(227, 179, 65, 0.16);
+      color: #f0c75e;
       font-weight: 700;
-      text-align: center;
     }
     .alert[hidden] { display: none; }
     .alert[data-state="ok"] { background: rgba(86, 211, 100, 0.16); border-color: rgba(86, 211, 100, 0.5); color: #7ee787; }
-    .alert[data-state="partial"] { color: #e3b341; }
-    .alert[data-state="danger"] { color: #ff8b8b; }
-    .tally { margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
-    .tally-title { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #9aa4b2; margin-bottom: 4px; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; }
-    .stat { display: flex; align-items: baseline; justify-content: space-between; padding: 2px 5px; border-radius: 5px; background: rgba(255, 255, 255, 0.035); }
-    .stat .num { font-weight: 800; font-variant-numeric: tabular-nums; }
+    .alert[data-state="danger"] { background: rgba(255, 92, 92, 0.2); border-color: rgba(255, 92, 92, 0.65); color: #ffa3a3; }
+
+    .body {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+    }
+    .body[hidden] { display: none; }
+    .body > * { flex: none; }
+    .group { padding: 5px 7px 0; color: #9aa4b2; font-size: 10px; font-weight: 600; }
+
+    .btn {
+      width: 100%;
+      padding: 2px 6px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.09); }
+    .btn[data-on="1"] { background: rgba(88, 166, 255, 0.2); border-color: rgba(88, 166, 255, 0.6); color: #ffffff; }
+    .btn[data-on="1"]:hover { background: rgba(88, 166, 255, 0.3); }
+    .line { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+    kbd { font: 500 9.5px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #8b949e; white-space: nowrap; }
+    .btn[data-on="1"] kbd { color: #c9e3ff; }
+
+    /* Map key for an overlay, shown under its button while it is on. */
+    .key { display: flex; align-items: center; gap: 4px; color: #c5d5e6; font-size: 10px; font-weight: 500; white-space: nowrap; }
+    .key[hidden] { display: none; }
+    .key span + .sw { margin-left: 5px; }
+    .sw { box-sizing: border-box; flex: none; width: 9px; height: 9px; border-radius: 2px; }
+    .sw.ring { border-radius: 50%; border: 1.5px solid; }
+    .sw.dash { border-style: dashed; }
+    .sw.sam { border-color: #ff6b6b; }
+    .sw.h1 { background: #d9b857; }
+    .sw.h2 { background: #f08548; }
+    .sw.h3 { background: #ff4d4f; }
+    .sw.traffic { background: #b77bff; }
+    .sw.ship { border-color: #d3aaff; }
+    .sw.safe { background: #56d364; }
+    .sw.risky { background: repeating-linear-gradient(135deg, #ff8080 0 1.5px, #6d2f35 1.5px 3.2px); }
+    .sw.p1 { background: #56d364; }
+    .sw.p2 { background: #e3c55d; }
+    .sw.p3 { background: #8b949e; }
+
+    /* Actions do something in the game, so they don't look like toggles. */
+    .btn.act { margin-top: 2px; padding: 2px 6px; border-color: rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.07); }
+    .btn.act:hover { background: rgba(255, 255, 255, 0.14); }
+    .detail { overflow: hidden; color: #b3bdc9; font-size: 10px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+    .btn.act[data-state="off"] { border-color: rgba(255, 255, 255, 0.09); background: transparent; color: #8b949e; cursor: default; }
+    .btn.act[data-state="off"] .detail { color: #8b949e; }
+    .btn.act[data-state="armed"] { border-color: #e3b341; background: rgba(227, 179, 65, 0.2); }
+    .btn.act[data-state="armed"] .detail { color: #ffd98a; font-weight: 700; }
+
+    .tally { margin-top: 5px; padding-top: 3px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
+    .tally-head { color: #9aa4b2; font-size: 10px; }
+    .tally-body { padding: 2px 0 1px; }
+    .tally-body[hidden] { display: none; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 4px; }
+    .stat { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding: 1px 7px; border-radius: 5px; background: rgba(255, 255, 255, 0.045); }
+    .stat .num { font-weight: 700; }
     .stat.built .num { color: #7ee787; }
     .stat.captured .num { color: #79c0ff; }
     .stat.destroyed .num { color: #ffa657; }
     .stat.lost .num { color: #ff8b8b; }
-    .stat .lbl { color: #9aa4b2; font-size: 10px; font-weight: 600; }
-    .trade { margin-top: 4px; color: #9aa4b2; font-size: 10px; }
-    .trade b { color: #ffd166; font-variant-numeric: tabular-nums; }
+    .stat .lbl { color: #9aa4b2; font-size: 10px; font-weight: 500; }
+    .trade { padding: 2px 7px 0; color: #9aa4b2; font-size: 10px; font-weight: 500; white-space: nowrap; }
+    .trade b { color: #e6edf3; }
+
+    @media (prefers-reduced-motion: reduce) {
+      button, .chev { transition: none; }
+    }
   `;
   trayShadow.appendChild(trayStyle);
+
+  function stopClick(e) {
+    if (e && typeof e.preventDefault === "function") e.preventDefault();
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+  }
+  function makeSpan(cls, text) {
+    const el = document.createElement("span");
+    if (cls) el.className = cls;
+    if (text) el.textContent = text;
+    return el;
+  }
 
   const tray = document.createElement("div");
   tray.className = "tray";
   const trayHead = document.createElement("button");
   trayHead.className = "head";
   trayHead.type = "button";
-  trayHead.title = "Collapse / expand";
-  const trayTitle = document.createElement("span");
-  trayTitle.textContent = "Assistant";
-  const trayChevron = document.createElement("span");
-  trayChevron.className = "chev";
-  trayHead.appendChild(trayTitle);
-  trayHead.appendChild(trayChevron);
+  trayHead.title = "Click to collapse or expand, drag to move";
+  const trayCount = makeSpan("count");
+  trayCount.hidden = true;
+  trayHead.appendChild(makeSpan("grip"));
+  trayHead.appendChild(makeSpan("", "Assistant"));
+  trayHead.appendChild(trayCount);
+  trayHead.appendChild(makeSpan("chev"));
 
-  const trayBody = document.createElement("div");
-  trayBody.className = "body";
-
+  // Outside the collapsible body: a nuke warning has to show either way.
   const trayAlert = document.createElement("div");
   trayAlert.className = "alert";
   trayAlert.hidden = true;
 
+  const trayBody = document.createElement("div");
+  trayBody.className = "body";
+
   let trayOpen = readFlag(STORE_TRAY_OPEN, true);
+  let tallyOpen = readFlag(STORE_TALLY_OPEN, true);
 
   function makeTrayButton(id, label, keyText, onClick) {
     const btn = document.createElement("button");
@@ -544,22 +494,54 @@
     btn.type = "button";
     btn.dataset.act = id;
     btn.title = label + (keyText ? " (" + keyText + ")" : "");
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = label;
-    btn.appendChild(name);
+    const line = document.createElement("div");
+    line.className = "line";
+    line.appendChild(makeSpan("name", label));
     if (keyText) {
       const k = document.createElement("kbd");
       k.textContent = keyText;
-      btn.appendChild(k);
+      line.appendChild(k);
     }
+    btn.appendChild(line);
     btn.addEventListener("click", function (e) {
-      if (e && typeof e.preventDefault === "function") e.preventDefault();
-      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      stopClick(e);
       onClick();
       if (typeof btn.blur === "function") btn.blur();
     });
     return btn;
+  }
+
+  // Adds an overlay's map key to its button: [swatch class, label] pairs.
+  function addKey(btn, id, entries) {
+    const key = document.createElement("div");
+    key.className = "key";
+    key.dataset.key = id;
+    key.hidden = true;
+    for (let i = 0; i < entries.length; i++) {
+      key.appendChild(makeSpan("sw " + entries[i][0]));
+      key.appendChild(makeSpan("", entries[i][1]));
+    }
+    btn.appendChild(key);
+    return key;
+  }
+
+  // Action buttons carry a second line naming their target and cost, or what
+  // is missing. "off" is only a look: a disabled button would let the click
+  // through to the game.
+  function makeActionButton(id, label, keyText, onClick) {
+    const btn = makeTrayButton(id, label, keyText, onClick);
+    btn.className = "btn act";
+    const detail = document.createElement("div");
+    detail.className = "detail";
+    btn.appendChild(detail);
+    return { btn: btn, detail: detail };
+  }
+  function setActionButton(ui, state, text) {
+    if (ui.btn.dataset.state !== state) {
+      ui.btn.dataset.state = state;
+      ui.btn.setAttribute("aria-disabled", state === "off" ? "true" : "false");
+    }
+    if (ui.detail.textContent !== text) ui.detail.textContent = text;
   }
 
   function toggleHeatmap() {
@@ -598,7 +580,6 @@
     afterToggleChange();
   }
   function afterToggleChange() {
-    updateLegend();
     syncTray();
     requestUpdate();
   }
@@ -610,33 +591,63 @@
   const btnLanding = makeTrayButton("landing", "Landings", "Alt+L", toggleLanding);
   const btnProfits = makeTrayButton("profits", "Ports & factories", "Alt+P", toggleProfits);
   const btnBetray = makeTrayButton("betray", "Betray preview", "Shift", toggleBetray);
-  const btnIntercept = makeTrayButton("intercept", "Intercept boat", "Alt+X", function () {
-    doInterceptTransport();
-    requestUpdate();
-  });
-  const btnSilo = makeTrayButton("silo", "Silo +50", "Alt+U", function () {
-    doMegaSilo();
-    requestUpdate();
-  });
+  btnBetray.title = "Betray preview: count allied SAMs as enemy (or hold Shift)";
+  const actIntercept = makeActionButton("intercept", "Intercept boat", "Alt+X", clickIntercept);
+  const actSilo = makeActionButton("silo", "Upgrade silo", "Alt+U", clickSilo);
+
+  const keyRings = addKey(btnRings, "rings", [
+    ["ring sam", "ready"],
+    ["ring sam dash", "reloading"],
+  ]);
+  const keyHeat = addKey(btnHeat, "heatmap", [
+    ["h1", "1"],
+    ["h2", "2"],
+    ["h3", "3+ SAMs"],
+  ]);
+  const keyTrade = addKey(btnTrade, "trade", [
+    ["traffic", "traffic"],
+    ["ring ship", "enemy ship"],
+  ]);
+  const keyLanding = addKey(btnLanding, "landing", [
+    ["safe", "undefended"],
+    ["risky", "defended"],
+  ]);
+  const keyProfits = addKey(btnProfits, "profits", [
+    ["p1", "150k+/min"],
+    ["p2", "some"],
+    ["p3", "none"],
+  ]);
+
+  // Every toggle with its state, for the buttons and the collapsed count.
+  const TOGGLES = [
+    { btn: btnRings, key: keyRings, on: () => ringsOn },
+    { btn: btnHeat, key: keyHeat, on: () => heatmapOn },
+    { btn: btnBetray, key: null, on: () => betrayPinned },
+    { btn: btnWeak, key: null, on: () => weakMarkersOn },
+    { btn: btnLanding, key: keyLanding, on: () => landingOn },
+    { btn: btnTrade, key: keyTrade, on: () => tradeHeatOn },
+    { btn: btnProfits, key: keyProfits, on: () => profitsOn },
+  ];
 
   // Tally block: buildings built / captured / destroyed / lost + trade ships.
   const trayTally = document.createElement("div");
   trayTally.className = "tally";
-  const tallyTitle = document.createElement("div");
-  tallyTitle.className = "tally-title";
-  tallyTitle.textContent = "Tally";
+  const tallyHead = document.createElement("button");
+  tallyHead.className = "tally-head";
+  tallyHead.type = "button";
+  tallyHead.dataset.act = "tally";
+  tallyHead.title = "Show or hide the tally";
+  tallyHead.appendChild(makeSpan("", "Tally"));
+  tallyHead.appendChild(makeSpan("chev"));
+  const tallyBody = document.createElement("div");
+  tallyBody.className = "tally-body";
   const tallyGrid = document.createElement("div");
   tallyGrid.className = "grid";
   function makeStat(cls, label) {
     const stat = document.createElement("div");
     stat.className = "stat " + cls;
-    const lbl = document.createElement("span");
-    lbl.className = "lbl";
-    lbl.textContent = label;
-    const num = document.createElement("span");
-    num.className = "num";
-    num.textContent = "0";
-    stat.appendChild(lbl);
+    const num = makeSpan("num", "0");
+    stat.appendChild(makeSpan("lbl", label));
     stat.appendChild(num);
     tallyGrid.appendChild(stat);
     return { stat: stat, num: num };
@@ -647,51 +658,155 @@
   const statLost = makeStat("lost", "Lost");
   const tallyTrade = document.createElement("div");
   tallyTrade.className = "trade";
-  const tradeText1 = document.createElement("span");
-  tradeText1.textContent = "Trade ships: ";
   const tradeCapNum = document.createElement("b");
   tradeCapNum.textContent = "0";
-  const tradeText2 = document.createElement("span");
-  tradeText2.textContent = " captured · ";
   const tradeLostNum = document.createElement("b");
   tradeLostNum.textContent = "0";
-  const tradeText3 = document.createElement("span");
-  tradeText3.textContent = " lost";
-  tallyTrade.appendChild(tradeText1);
+  tallyTrade.appendChild(makeSpan("", "Trade ships: "));
   tallyTrade.appendChild(tradeCapNum);
-  tallyTrade.appendChild(tradeText2);
+  tallyTrade.appendChild(makeSpan("", " captured · "));
   tallyTrade.appendChild(tradeLostNum);
-  tallyTrade.appendChild(tradeText3);
-  trayTally.appendChild(tallyTitle);
-  trayTally.appendChild(tallyGrid);
-  trayTally.appendChild(tallyTrade);
+  tallyTrade.appendChild(makeSpan("", " lost"));
+  tallyBody.appendChild(tallyGrid);
+  tallyBody.appendChild(tallyTrade);
+  trayTally.appendChild(tallyHead);
+  trayTally.appendChild(tallyBody);
 
-  const trayButtons = [
-    btnRings,
-    btnHeat,
-    btnTrade,
-    btnWeak,
-    btnLanding,
-    btnProfits,
-    btnBetray,
-    btnIntercept,
-    btnSilo,
-  ];
-  trayBody.appendChild(trayAlert);
-  for (let i = 0; i < trayButtons.length; i++) trayBody.appendChild(trayButtons[i]);
+  function addGroup(label, buttons) {
+    const title = document.createElement("div");
+    title.className = "group";
+    title.textContent = label;
+    trayBody.appendChild(title);
+    for (let i = 0; i < buttons.length; i++) trayBody.appendChild(buttons[i]);
+  }
+  addGroup("Enemy SAMs", [btnRings, btnHeat, btnBetray]);
+  addGroup("Attack", [btnWeak, btnLanding]);
+  addGroup("Economy", [btnTrade, btnProfits]);
+  addGroup("Actions", [actIntercept.btn, actSilo.btn]);
   trayBody.appendChild(trayTally);
   tray.appendChild(trayHead);
+  tray.appendChild(trayAlert);
   tray.appendChild(trayBody);
   trayShadow.appendChild(tray);
 
+  tallyHead.addEventListener("click", function (e) {
+    stopClick(e);
+    tallyOpen = !tallyOpen;
+    writeFlag(STORE_TALLY_OPEN, tallyOpen);
+    syncTray();
+    if (typeof tallyHead.blur === "function") tallyHead.blur();
+  });
+
+  // --- Position: where the player dragged it, else clear of the leaderboard ---
+  let trayPos = readTrayPos(); // null until the toolbar has been dragged
+  const trayAt = { x: -1, y: -1 }; // where it is drawn now
+
+  function readTrayPos() {
+    try {
+      const raw = window.localStorage ? window.localStorage.getItem(STORE_TRAY_POS) : null;
+      const parts = raw ? raw.split(",") : [];
+      const x = parseFloat(parts[0]);
+      const y = parseFloat(parts[1]);
+      if (Number.isFinite(x) && Number.isFinite(y)) return { x: x, y: y };
+    } catch (_) {
+      /* fall through to the automatic position */
+    }
+    return null;
+  }
+
+  // The game draws its leaderboard over us in the top-left corner, so sit under
+  // it, or beside it when there is no room below.
+  function autoTrayPos(h) {
+    const x = TRAY_MARGIN;
+    const y = Math.max(TRAY_MARGIN, Math.round(window.innerHeight * 0.38 - 190));
+    const board = document.querySelector("game-left-sidebar aside");
+    const box =
+      board && typeof board.getBoundingClientRect === "function"
+        ? board.getBoundingClientRect()
+        : null;
+    if (!box || !(box.right > x) || !(box.bottom > y - TRAY_MARGIN)) {
+      return { x: x, y: y };
+    }
+    const below = Math.round(box.bottom) + TRAY_MARGIN;
+    // Leave room for an alert, so its arrival can't flip the toolbar's side.
+    const need = Math.max(h, trayOpen ? 440 : 80);
+    if (below + need <= window.innerHeight - TRAY_MARGIN) return { x: x, y: below };
+    return { x: Math.round(box.right) + TRAY_MARGIN, y: y };
+  }
+
+  function placeTray() {
+    const w = tray.offsetWidth || TRAY_WIDTH;
+    const h = tray.offsetHeight || 0;
+    const want = trayPos || autoTrayPos(h);
+    const maxX = Math.max(TRAY_MARGIN, window.innerWidth - w - TRAY_MARGIN);
+    const maxY = Math.max(TRAY_MARGIN, window.innerHeight - h - TRAY_MARGIN);
+    const x = Math.round(Math.min(maxX, Math.max(TRAY_MARGIN, want.x)));
+    const y = Math.round(Math.min(maxY, Math.max(TRAY_MARGIN, want.y)));
+    if (x === trayAt.x && y === trayAt.y) return;
+    trayAt.x = x;
+    trayAt.y = y;
+    trayHost.style.left = x + "px";
+    trayHost.style.top = y + "px";
+  }
+
+  let trayDrag = null; // { sx, sy, ox, oy, moved } while the header is held
+  let swallowHeadClick = false; // the click that ends a drag must not collapse
+
+  trayHead.addEventListener("pointerdown", function (e) {
+    swallowHeadClick = false;
+    if (e.button) return;
+    trayDrag = {
+      sx: e.clientX,
+      sy: e.clientY,
+      ox: trayAt.x,
+      oy: trayAt.y,
+      moved: false,
+    };
+    try {
+      trayHead.setPointerCapture(e.pointerId);
+    } catch (_) {
+      /* dragging still works while the pointer stays on the header */
+    }
+  });
+  trayHead.addEventListener("pointermove", function (e) {
+    if (!trayDrag) return;
+    const dx = e.clientX - trayDrag.sx;
+    const dy = e.clientY - trayDrag.sy;
+    if (!trayDrag.moved && Math.hypot(dx, dy) < 5) return;
+    trayDrag.moved = true;
+    tray.dataset.dragging = "1";
+    trayPos = { x: trayDrag.ox + dx, y: trayDrag.oy + dy };
+    placeTray();
+  });
+  function endTrayDrag() {
+    if (!trayDrag) return;
+    const moved = trayDrag.moved;
+    trayDrag = null;
+    if (!moved) return;
+    swallowHeadClick = true;
+    tray.dataset.dragging = "0";
+    trayPos = { x: trayAt.x, y: trayAt.y };
+    try {
+      const store = window.localStorage;
+      if (store) store.setItem(STORE_TRAY_POS, trayPos.x + "," + trayPos.y);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  trayHead.addEventListener("pointerup", endTrayDrag);
+  trayHead.addEventListener("pointercancel", endTrayDrag);
   trayHead.addEventListener("click", function (e) {
-    if (e && typeof e.preventDefault === "function") e.preventDefault();
-    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    stopClick(e);
+    // detail 0 is a keyboard click, which never ends a drag.
+    const swallow = swallowHeadClick && e.detail !== 0;
+    swallowHeadClick = false;
+    if (swallow) return;
     trayOpen = !trayOpen;
     writeFlag(STORE_TRAY_OPEN, trayOpen);
     syncTray();
     if (typeof trayHead.blur === "function") trayHead.blur();
   });
+  window.addEventListener("resize", placeTray);
 
   // Keep the game's pointer/click handlers from reacting to tray interactions.
   const stopTrayEvent = function (e) {
@@ -716,18 +831,28 @@
     if (trayVisible === visible) return;
     trayVisible = visible;
     trayHost.style.display = visible ? "block" : "none";
+    if (visible) placeTray();
   }
 
   function syncTray() {
+    let onCount = 0;
+    for (let i = 0; i < TOGGLES.length; i++) {
+      const t = TOGGLES[i];
+      const on = t.on();
+      if (on) onCount++;
+      t.btn.dataset.on = on ? "1" : "0";
+      t.btn.setAttribute("aria-pressed", on ? "true" : "false");
+      if (t.key) t.key.hidden = !on;
+    }
     trayBody.hidden = !trayOpen;
-    trayChevron.textContent = trayOpen ? "▾" : "▸";
-    btnRings.dataset.on = ringsOn ? "1" : "0";
-    btnHeat.dataset.on = heatmapOn ? "1" : "0";
-    btnTrade.dataset.on = tradeHeatOn ? "1" : "0";
-    btnWeak.dataset.on = weakMarkersOn ? "1" : "0";
-    btnLanding.dataset.on = landingOn ? "1" : "0";
-    btnProfits.dataset.on = profitsOn ? "1" : "0";
-    btnBetray.dataset.on = betrayPinned ? "1" : "0";
+    trayHead.dataset.open = trayOpen ? "1" : "0";
+    trayHead.setAttribute("aria-expanded", trayOpen ? "true" : "false");
+    trayCount.textContent = onCount + " on";
+    trayCount.hidden = trayOpen || onCount === 0;
+    tallyBody.hidden = !tallyOpen;
+    tallyHead.dataset.open = tallyOpen ? "1" : "0";
+    tallyHead.setAttribute("aria-expanded", tallyOpen ? "true" : "false");
+    placeTray();
   }
   syncTray();
 
@@ -751,12 +876,18 @@
       }
     }
     if (text === "") {
-      if (!trayAlert.hidden) trayAlert.hidden = true;
+      if (!trayAlert.hidden) {
+        trayAlert.hidden = true;
+        placeTray();
+      }
       return;
     }
     trayAlert.dataset.state = state;
     if (trayAlert.textContent !== text) trayAlert.textContent = text;
-    trayAlert.hidden = false;
+    if (trayAlert.hidden) {
+      trayAlert.hidden = false;
+      placeTray();
+    }
   }
 
   function mountHost() {
@@ -780,6 +911,12 @@
     const h = card.offsetHeight || 64;
     let x = cursorX + OFFSET_X;
     let y = cursorY + OFFSET_Y;
+    if (pointer.overTray) {
+      // Don't cover the button that was just clicked.
+      const right = trayAt.x + TRAY_WIDTH + TRAY_MARGIN;
+      x = right + w > window.innerWidth - EDGE_MARGIN ? trayAt.x - w - TRAY_MARGIN : right;
+      y = cursorY - Math.round(h / 2);
+    }
     if (x + w > window.innerWidth - EDGE_MARGIN) x = cursorX - w - OFFSET_X;
     if (y + h > window.innerHeight - EDGE_MARGIN) y = cursorY - h - OFFSET_Y;
     x = Math.max(EDGE_MARGIN, x);
@@ -940,6 +1077,11 @@
     if (n >= 1e4) return (n / 1e3).toFixed(1) + "k";
     if (n >= 1e3) return (n / 1e3).toFixed(2) + "k";
     return String(n);
+  }
+
+  // fmtAmount without trailing zeros: "12M", not "12.00M".
+  function fmtShort(n) {
+    return fmtAmount(n).replace(/\.0+(?=[kMB]$)/, "");
   }
 
   function truncate(text, maxLen) {
@@ -1129,7 +1271,10 @@
     let capacity = 0;
     let readyMissiles = 0;
     let nextReloadTicks = null;
-    let recentLaunch = false;
+    let enemyCapacity = 0;
+    let enemyReady = 0;
+    let enemyReloadTicks = null;
+    let enemyFired = false;
 
     for (const s of cache.sams) {
       const dx = s.x - mx;
@@ -1147,10 +1292,16 @@
         if (nextReloadTicks === null || remain < nextReloadTicks) {
           nextReloadTicks = remain;
         }
+        if (side === "enemy" && (enemyReloadTicks === null || remain < enemyReloadTicks)) {
+          enemyReloadTicks = remain;
+        }
       }
+      if (side !== "enemy") continue;
+      enemyCapacity += s.level;
+      enemyReady += s.readyMissiles;
       if (s.lastLaunchAt != null) {
         const age = cache.tick - s.lastLaunchAt;
-        if (age >= 0 && age <= LAUNCH_ALERT_TICKS) recentLaunch = true;
+        if (age >= 0 && age <= LAUNCH_ALERT_TICKS) enemyFired = true;
       }
     }
 
@@ -1165,9 +1316,15 @@
         nextReloadTicks === null
           ? null
           : (nextReloadTicks * cache.msPerTick) / 1000,
+      enemyCapacity: enemyCapacity,
+      enemyReady: enemyReady,
+      enemyReloadSec:
+        enemyReloadTicks === null
+          ? null
+          : (enemyReloadTicks * cache.msPerTick) / 1000,
+      enemyFired: enemyFired,
       spectating: !cache.me,
       betray: !!betray && allied < total,
-      recentLaunch: recentLaunch,
     };
   }
 
@@ -2361,16 +2518,18 @@
       if (!covered) newStructures++;
     }
     if (newArea === 0 && newStructures === 0) {
-      return { text: "SAM: fully overlapped — no gain", state: "warn" };
+      return {
+        text: "SAM: no new coverage",
+        detail: "Friendly SAMs already cover this area",
+        state: "warn",
+      };
     }
     return {
-      text:
-        "SAM: +" +
-        fmtAmount(newArea) +
-        " new area" +
-        (newStructures > 0
-          ? " · covers " + newStructures + " structure" + (newStructures === 1 ? "" : "s")
-          : ""),
+      text: "SAM: +" + fmtAmount(newArea) + " new area",
+      detail:
+        newStructures > 0
+          ? "Newly protects " + plural(newStructures, "structure")
+          : "",
       state: "info",
     };
   }
@@ -2456,12 +2615,11 @@
   function evaluateSiloPlacement(game, cache, intel, tx, ty) {
     const cover = countFriendlyCover(cache, tx, ty);
     const enemyDist = nearestEnemyDistance(game, cache, tx, ty, intel.width, intel.height);
-    let text =
-      cover > 0
-        ? "Silo: under " + cover + " friendly SAM" + (cover === 1 ? "" : "s")
-        : "Silo: NOT under SAM cover";
-    if (enemyDist !== null) text += " · enemy ~" + enemyDist + " tiles";
-    return { text: text, state: cover > 0 ? "ok" : "warn" };
+    return {
+      text: cover > 0 ? "Silo: under " + plural(cover, "friendly SAM") : "Silo: no SAM cover",
+      detail: enemyDist === null ? "" : "Nearest enemy ~" + enemyDist + " tiles away",
+      state: cover > 0 ? "ok" : "warn",
+    };
   }
 
   function evaluatePortPlacement(game, cache, intel, tx, ty) {
@@ -2481,25 +2639,20 @@
       if (dx * dx + dy * dy <= 100 * 100) foreignPorts++;
     }
     return {
-      text:
-        "Port: " +
-        ships +
-        " trade ships within 60 · " +
-        foreignPorts +
-        " foreign ports within 100",
+      text: "Port: " + plural(ships, "trade ship") + " nearby",
+      detail: plural(foreignPorts, "foreign port") + " within 100 tiles",
       state: "info",
     };
   }
 
   function evaluateCityPlacement(game, cache, intel, ghost, tx, ty) {
     const border = nearestBorderDistance(game, cache, tx, ty, intel.width, intel.height, 80);
-    const text =
-      ghost +
-      ": " +
-      (border === null
-        ? "deep inland (80+ tiles from border)"
-        : "~" + border + " tiles from border");
-    return { text: text, state: border === null || border >= 20 ? "ok" : "warn" };
+    const safe = border === null || border >= 20;
+    return {
+      text: ghost + (safe ? ": safely inland" : ": close to border"),
+      detail: (border === null ? "80+" : "~" + border) + " tiles from border",
+      state: safe ? "ok" : "warn",
+    };
   }
 
   function evaluateNukePlacement(game, cache, intel, ghost, tx, ty) {
@@ -2530,23 +2683,15 @@
     if (enemy === 0) {
       return {
         text:
-          "Nuke (r" +
-          r +
-          "): no enemy tiles in blast" +
-          (mine > 0 ? " · ~" + fmtAmount(mine) + " of yours" : ""),
+          "Blast: no enemy tiles" +
+          (mine > 0 ? " · ~" + fmtAmount(mine) + " yours" : ""),
         state: "warn",
       };
     }
     return {
       text:
-        "Nuke (r" +
-        r +
-        "): ~" +
-        fmtAmount(enemy) +
-        " enemy · ~" +
-        fmtAmount(mine) +
-        " yours in blast",
-      state: enemy > mine ? "ok" : "warn",
+        "Blast: ~" + fmtAmount(enemy) + " enemy tiles · ~" + fmtAmount(mine) + " yours",
+      state: enemy > mine ? "info" : "warn",
     };
   }
 
@@ -2571,17 +2716,13 @@
       const dy = p.y - ty;
       if (dx * dx + dy * dy <= r2) posts++;
     }
+    const clear = enemySams === 0 && posts === 0;
     return {
-      text:
-        "Landing: " +
-        enemySams +
-        " enemy SAM" +
-        (enemySams === 1 ? "" : "s") +
-        " · " +
-        posts +
-        " defense post" +
-        (posts === 1 ? "" : "s"),
-      state: enemySams === 0 && posts === 0 ? "ok" : "warn",
+      text: clear ? "Landing: undefended" : "Landing: defended",
+      detail: clear
+        ? "No enemy SAM or defense post in range"
+        : plural(enemySams, "enemy SAM") + " · " + plural(posts, "defense post"),
+      state: clear ? "ok" : "warn",
     };
   }
 
@@ -2834,6 +2975,204 @@
     action = { text: text, state: state, untilTick: tickNow + 35 };
   }
 
+  // --- Remembered targets for the toolbar's action buttons -------------------
+  // Getting from a boat or silo to the toolbar drags the cursor across other
+  // tiles, so remember the last one hovered instead of the last tile.
+  const boatSlot = { id: null, candId: null, candAt: 0 };
+  const siloSlot = { id: null, candId: null, candAt: 0 };
+  let slotsGame = null;
+  let siloArm = null; // { id, level, amount, at } after a first "Upgrade silo" click
+
+  // Once something is remembered, another one has to be hovered for a moment
+  // to replace it; merely crossing it on the way to the toolbar doesn't.
+  function noteHover(slot, id) {
+    if (id === null || id === slot.id) {
+      slot.candId = null;
+      return;
+    }
+    if (slot.id === null) {
+      slot.id = id;
+      return;
+    }
+    const now = Date.now();
+    if (slot.candId !== id) {
+      slot.candId = id;
+      slot.candAt = now;
+    } else if (now - slot.candAt >= HOVER_DWELL_MS) {
+      slot.id = id;
+      slot.candId = null;
+    }
+  }
+
+  function rememberedBoat(game, cache, intel) {
+    for (let i = 0; i < intel.transports.length; i++) {
+      const t = intel.transports[i];
+      if (t.id === boatSlot.id) {
+        if (isEnemyOwner(game, cache, t.ownerID)) return t;
+        break;
+      }
+    }
+    boatSlot.id = null; // landed, sunk, or no longer hostile
+    return null;
+  }
+
+  function rememberedSilo(cache, intel) {
+    for (let i = 0; i < intel.silos.length; i++) {
+      const s = intel.silos[i];
+      if (s.id === siloSlot.id) {
+        if (s.ownerID === cache.myId && !s.building) return s;
+        break;
+      }
+    }
+    siloSlot.id = null; // destroyed or captured
+    return null;
+  }
+
+  // `cursor` is the map position under the pointer, or null while it is off the
+  // map (outside the window or over the toolbar).
+  function trackHover(game, cache, intel, cursor) {
+    if (slotsGame !== game) {
+      slotsGame = game;
+      boatSlot.id = boatSlot.candId = null;
+      siloSlot.id = siloSlot.candId = null;
+      siloArm = null;
+    }
+    if (cursor) {
+      const boat = nearestEnemyTransport(game, cache, intel, cursor.x, cursor.y, BOAT_HOVER_RADIUS);
+      noteHover(boatSlot, boat ? boat.id : null);
+      const silo = nearestOwnSilo(cache, intel, cursor.x, cursor.y);
+      noteHover(siloSlot, silo ? silo.id : null);
+    }
+  }
+
+  function nearestOwnSilo(cache, intel, wx, wy) {
+    let best = null;
+    let bestD2 = SILO_HOVER_RADIUS * SILO_HOVER_RADIUS;
+    for (let i = 0; i < intel.silos.length; i++) {
+      const s = intel.silos[i];
+      if (s.ownerID !== cache.myId || s.building) continue;
+      const dx = s.x - wx;
+      const dy = s.y - wy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) {
+        bestD2 = d2;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  // Levels one upgrade action would buy with the gold on hand.
+  function siloUpgradeAmount(cache) {
+    let gold = 0;
+    try {
+      gold = Number(cache.me.gold());
+    } catch (_) {
+      gold = 0;
+    }
+    return Math.min(SILO_BULK_MAX, Math.floor(Math.max(0, gold) / SILO_LEVEL_COST));
+  }
+
+  function siloArmed(silo, amount) {
+    return (
+      siloArm !== null &&
+      siloArm.id === silo.id &&
+      siloArm.level === silo.level &&
+      amount >= siloArm.amount &&
+      Date.now() - siloArm.at < SILO_CONFIRM_MS
+    );
+  }
+
+  // Keep the action buttons' target line current.
+  function syncActions(game, cache, intel) {
+    if (!cache.me) {
+      siloArm = null;
+      setActionButton(actIntercept, "off", "Not in a live game");
+      setActionButton(actSilo, "off", "Not in a live game");
+      return;
+    }
+
+    const boat = rememberedBoat(game, cache, intel);
+    if (!boat) {
+      setActionButton(actIntercept, "off", "Hover an enemy boat first");
+    } else if (intel.warships.length === 0) {
+      setActionButton(actIntercept, "off", "No warships available");
+    } else {
+      setActionButton(actIntercept, "ready", "Boat from " + playerName(game, boat.ownerID));
+    }
+
+    const silo = rememberedSilo(cache, intel);
+    const amount = silo ? siloUpgradeAmount(cache) : 0;
+    if (!silo) {
+      siloArm = null;
+      setActionButton(actSilo, "off", "Hover one of your silos first");
+    } else if (amount < 1) {
+      siloArm = null;
+      setActionButton(actSilo, "off", "Needs " + fmtShort(SILO_LEVEL_COST) + " gold");
+    } else if (siloArmed(silo, amount)) {
+      setActionButton(
+        actSilo,
+        "armed",
+        "Click again to spend " + fmtShort(siloArm.amount * SILO_LEVEL_COST) + " gold",
+      );
+    } else {
+      siloArm = null;
+      setActionButton(
+        actSilo,
+        "ready",
+        "L" + silo.level + " → L" + (silo.level + amount) + " · " +
+          fmtShort(amount * SILO_LEVEL_COST) + " gold",
+      );
+    }
+  }
+
+  function playerName(game, ownerID) {
+    try {
+      const p = game.playerBySmallID(ownerID);
+      const name =
+        typeof p.displayName === "function" ? p.displayName() : p.name();
+      if (name) return String(name);
+    } catch (_) {
+      /* fall through */
+    }
+    return "an enemy";
+  }
+
+  function clickIntercept() {
+    const game = getGame();
+    if (!game) return;
+    const cache = collectSams(game);
+    const intel = collectIntel(game, cache);
+    const boat = cache.me ? rememberedBoat(game, cache, intel) : null;
+    // With nothing to do the button already says why.
+    if (boat && intel.warships.length > 0) interceptBoat(game, cache, intel, boat);
+    syncActions(game, cache, intel);
+    requestUpdate();
+  }
+
+  // The first click shows the price and arms the button; the second, on the
+  // same silo at the same level, buys exactly what was shown.
+  function clickSilo() {
+    const game = getGame();
+    if (!game) return;
+    const cache = collectSams(game);
+    const intel = collectIntel(game, cache);
+    const silo = cache.me ? rememberedSilo(cache, intel) : null;
+    const amount = silo ? siloUpgradeAmount(cache) : 0;
+    if (silo && amount >= 1) {
+      if (!siloArmed(silo, amount)) {
+        siloArm = { id: silo.id, level: silo.level, amount: amount, at: Date.now() };
+      } else if (Date.now() - siloArm.at >= DOUBLE_CLICK_MS) {
+        const buy = siloArm.amount;
+        siloArm = null;
+        upgradeSilo(silo, buy, cache.tick);
+      }
+    }
+    syncActions(game, cache, intel);
+    requestUpdate();
+  }
+
+  // Alt+X: intercept the transport under the cursor.
   function doInterceptTransport() {
     const game = getGame();
     const camera = getCamera();
@@ -2852,11 +3191,23 @@
       setAction("Intercept: hover an enemy transport first", "warn", tickNow);
       return;
     }
-    const transport = nearestEnemyTransport(game, cache, intel, world.x, world.y, 8);
+    const transport = nearestEnemyTransport(
+      game,
+      cache,
+      intel,
+      world.x,
+      world.y,
+      BOAT_HOVER_RADIUS,
+    );
     if (!transport) {
       setAction("Intercept: no enemy transport under cursor", "warn", tickNow);
       return;
     }
+    interceptBoat(game, cache, intel, transport);
+  }
+
+  function interceptBoat(game, cache, intel, transport) {
+    const tickNow = cache.tick;
     const warships = intel.warships.slice();
     warships.sort(function (a, b) {
       const adx = a.x - transport.x;
@@ -2904,6 +3255,7 @@
     );
   }
 
+  // Alt+U: bulk-upgrade the silo under the cursor.
   function doMegaSilo() {
     const game = getGame();
     const camera = getCamera();
@@ -2918,35 +3270,12 @@
     const world = mapPointer.has
       ? worldUnderPointer(camera, mapPointer.x, mapPointer.y)
       : null;
-    if (!world) {
+    const silo = world ? nearestOwnSilo(cache, intel, world.x, world.y) : null;
+    if (!silo) {
       setAction("Silo: hover one of your missile silos", "warn", tickNow);
       return;
     }
-    let best = null;
-    let bestD2 = 10 * 10;
-    for (let i = 0; i < intel.silos.length; i++) {
-      const s = intel.silos[i];
-      if (s.ownerID !== cache.myId || s.building) continue;
-      const dx = s.x - world.x;
-      const dy = s.y - world.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 <= bestD2) {
-        bestD2 = d2;
-        best = s;
-      }
-    }
-    if (!best) {
-      setAction("Silo: hover one of your missile silos", "warn", tickNow);
-      return;
-    }
-    let gold = 0;
-    try {
-      gold = Number(cache.me.gold());
-    } catch (_) {
-      gold = 0;
-    }
-    const affordable = Math.floor(Math.max(0, gold) / SILO_LEVEL_COST);
-    const amount = Math.min(SILO_BULK_MAX, affordable);
+    const amount = siloUpgradeAmount(cache);
     if (amount < 1) {
       setAction(
         "Silo: need at least " + fmtAmount(SILO_LEVEL_COST) + " gold",
@@ -2955,13 +3284,17 @@
       );
       return;
     }
+    upgradeSilo(silo, amount, tickNow);
+  }
+
+  function upgradeSilo(silo, amount, tickNow) {
     const bus = getEventBus();
     const intents = discoverIntents(bus);
     if (!bus || !intents.upgrade) {
       setAction("Silo: upgrade command unavailable", "warn", tickNow);
       return;
     }
-    if (!emitIntent(bus, intents.upgrade, [best.id, "Missile Silo", amount])) {
+    if (!emitIntent(bus, intents.upgrade, [silo.id, "Missile Silo", amount])) {
       setAction("Silo: failed to send", "warn", tickNow);
       return;
     }
@@ -2979,137 +3312,115 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Rendering the badge
+  // Rendering the badge: one verdict for what the player is doing, then the few
+  // lines that back it up.
   // ---------------------------------------------------------------------------
-  function renderCoverage(cov) {
-    numEl.textContent = String(cov.total);
-    numEl.dataset.state =
-      cov.total === 0 ? "none" : cov.enemy > 0 ? "enemy" : "friendly";
-    titleEl.textContent =
-      (cov.total === 1 ? "SAM covering" : "SAMs covering") +
-      (cov.betray ? " · betray" : "");
+  function plural(n, word) {
+    return n + " " + word + (n === 1 ? "" : "s");
+  }
 
-    const showSides = !cov.spectating && cov.total > 0;
-    enemyChip.chip.hidden = !(showSides && cov.enemy > 0);
-    enemyChip.text.textContent = cov.enemy + " enemy";
-    alliedChip.chip.hidden = !(showSides && cov.allied > 0);
-    alliedChip.text.textContent = cov.allied + " allied";
-    selfChip.chip.hidden = !(showSides && cov.self > 0);
-    selfChip.text.textContent = cov.self + " yours";
-    breakdownEl.hidden =
-      enemyChip.chip.hidden && alliedChip.chip.hidden && selfChip.chip.hidden;
-
-    if (cov.total === 0) {
-      statusEl.hidden = true;
-      statusEl.textContent = "";
-      statusEl.dataset.state = "none";
-      reloadEl.hidden = true;
-      reloadEl.textContent = "";
-      firedEl.hidden = true;
-      firedEl.textContent = "";
-      return;
+  // Will a nuke dropped here get through? Only enemy launchers count: SAMs
+  // ignore nukes from their owner, teammates and allies. A missile stops one
+  // Atom or Hydrogen Bomb, but only a single warhead of a MIRV.
+  function nukeVerdict(ghost, cov) {
+    if (cov.enemy === 0) return { text: "Clear: no enemy SAM here", state: "ok" };
+    if (cov.enemyReady === 0) {
+      return {
+        text:
+          cov.enemyReloadSec === null
+            ? "Open: SAMs reloading"
+            : "Open: next SAM ready in " + cov.enemyReloadSec.toFixed(1) + "s",
+        state: "partial",
+      };
     }
+    if (ghost === "MIRV") {
+      return {
+        text: "SAMs can stop " + plural(cov.enemyReady, "warhead"),
+        state: "partial",
+      };
+    }
+    return {
+      text:
+        "Blocked: " +
+        (cov.enemyReady < cov.enemyCapacity
+          ? cov.enemyReady + " of " + plural(cov.enemyCapacity, "missile")
+          : plural(cov.enemyReady, "missile")) +
+        " ready",
+      state: "danger",
+    };
+  }
 
-    statusEl.hidden = false;
-    if (cov.readyMissiles === cov.capacity) {
-      statusEl.textContent =
-        cov.capacity === 1
-          ? "1 missile ready"
-          : "all " + cov.capacity + " missiles ready";
-      statusEl.dataset.state = "ok";
+  function nukeMissileLine(ghost, cov) {
+    if (cov.enemy === 0) return null;
+    const parts = [];
+    if (cov.enemyReady === 0) {
+      parts.push("All " + plural(cov.enemyCapacity, "missile") + " used");
     } else {
-      statusEl.textContent =
+      parts.push(
+        ghost === "MIRV"
+          ? cov.enemyReady + " of " + plural(cov.enemyCapacity, "missile") + " ready"
+          : "Send " + (cov.enemyReady + 1) + "+ at once",
+      );
+      if (cov.enemyReloadSec !== null) {
+        parts.push("next reload in " + cov.enemyReloadSec.toFixed(1) + "s");
+      }
+    }
+    if (cov.enemyFired) parts.push("just fired");
+    return { text: parts.join(" · ") };
+  }
+
+  function coverVerdict(cov) {
+    if (cov.total === 0) return { text: "No SAM covers this tile" };
+    return {
+      text: plural(cov.total, "SAM") + (cov.total === 1 ? " covers" : " cover") + " this tile",
+      state: cov.enemy > 0 && !cov.spectating ? "danger" : "info",
+    };
+  }
+
+  function coverMissileLine(cov) {
+    if (cov.total === 0) return null;
+    return {
+      text:
         cov.readyMissiles +
         " of " +
-        cov.capacity +
-        (cov.capacity === 1 ? " missile ready" : " missiles ready");
-      statusEl.dataset.state = "partial";
-    }
-
-    if (cov.nextReloadSec != null) {
-      reloadEl.hidden = false;
-      reloadEl.textContent =
-        (cov.readyMissiles === 0 ? "next missile ready in " : "next reload in ") +
-        Math.max(0, cov.nextReloadSec).toFixed(1) +
-        "s";
-    } else {
-      reloadEl.hidden = true;
-      reloadEl.textContent = "";
-    }
-
-    if (cov.recentLaunch) {
-      firedEl.hidden = false;
-      firedEl.textContent = "A covering SAM just fired · nuke in the air";
-    } else {
-      firedEl.hidden = true;
-      firedEl.textContent = "";
-    }
+        plural(cov.capacity, "missile") +
+        " ready" +
+        (cov.nextReloadSec === null
+          ? ""
+          : " · next reload in " + cov.nextReloadSec.toFixed(1) + "s"),
+    };
   }
 
-  function renderIncoming(inc) {
-    if (!inc || inc.total === 0) {
-      incomingEl.hidden = true;
-      incomingEl.textContent = "";
-      incomingEl.dataset.state = "none";
-      return;
+  function renderSides(cov) {
+    const show = !!cov && !cov.spectating && cov.total > 0;
+    enemyChip.chip.hidden = !(show && cov.enemy > 0);
+    alliedChip.chip.hidden = !(show && cov.allied > 0);
+    selfChip.chip.hidden = !(show && cov.self > 0);
+    if (show) {
+      enemyChip.text.textContent = cov.enemy + " enemy";
+      alliedChip.text.textContent = cov.allied + " allied";
+      selfChip.text.textContent = cov.self + " yours";
     }
-    const n = inc.total;
-    const noun = n === 1 ? "nuke" : "nukes";
-    incomingEl.hidden = false;
-    if (inc.readyCovered === n) {
-      incomingEl.textContent = "Incoming: " + n + " " + noun + " · covered";
-      incomingEl.dataset.state = "ok";
-    } else if (inc.readyCovered === 0) {
-      if (inc.covered === 0) {
-        incomingEl.textContent =
-          "Incoming: " + n + " " + noun + " · no SAM cover";
-        incomingEl.dataset.state = "danger";
-      } else {
-        incomingEl.textContent =
-          "Incoming: " + n + " " + noun + " · covered, reloading";
-        incomingEl.dataset.state = "partial";
-      }
-    } else {
-      incomingEl.textContent =
-        "Incoming: " +
-        n +
-        " " +
-        noun +
-        " · " +
-        inc.readyCovered +
-        " of " +
-        n +
-        " covered now";
-      incomingEl.dataset.state = "partial";
-    }
+    sidesEl.hidden = !show;
   }
 
-  function renderSimple(el, info) {
-    if (!info) {
-      el.hidden = true;
-      el.textContent = "";
-      el.dataset.state = "none";
-      return;
-    }
-    el.hidden = false;
-    el.textContent = info.text;
-    el.dataset.state = info.state || "info";
+  function renderRow(el, info) {
+    el.hidden = !info;
+    el.textContent = info ? info.text : "";
+    el.dataset.state = (info && info.state) || "info";
   }
 
-  function renderAction(tickNow) {
-    if (!action) {
-      actionEl.hidden = true;
-      return;
-    }
-    if (tickNow >= action.untilTick) {
-      action = null;
-      actionEl.hidden = true;
-      actionEl.textContent = "";
-      return;
-    }
-    actionEl.hidden = false;
-    actionEl.textContent = action.text;
-    actionEl.dataset.state = action.state || "info";
+  // view: { verdict, betray, cov, missiles, detail, attack, weak, action }
+  function renderBadge(view) {
+    verdictText.textContent = view.verdict.text;
+    verdictEl.dataset.state = view.verdict.state || "info";
+    betrayTag.hidden = !view.betray;
+    renderSides(view.cov);
+    renderRow(missilesEl, view.missiles);
+    renderRow(detailEl, view.detail);
+    renderRow(attackEl, view.attack);
+    renderRow(weakEl, view.weak);
+    renderRow(actionEl, view.action);
   }
 
   // ---------------------------------------------------------------------------
@@ -3117,6 +3428,7 @@
   // ---------------------------------------------------------------------------
   let lastOverlaySig = "";
   let overlayCleared = true;
+  let lastAutoPlace = 0;
 
   function clearOverlay() {
     if (!overlayCtx) return;
@@ -3132,6 +3444,7 @@
     ctx.font = "600 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
     ctx.textAlign = "center";
     ctx.lineWidth = 3;
+    ctx.lineJoin = "round"; // mitred outlines grow spikes on sharp letters
     ctx.strokeStyle = COLORS.labelOutline;
     if (typeof ctx.strokeText === "function") ctx.strokeText(text, x, y);
     ctx.fillStyle = color;
@@ -3227,12 +3540,12 @@
       for (let cx = minCx; cx <= maxCx; cx++) {
         const v = th.data[cy * th.cols + cx] / norm;
         if (v < 0.06) continue;
-        const alpha = Math.min(0.5, 0.1 + v * 0.45);
+        const alpha = Math.min(0.67, 0.22 + v * 0.45);
         const x0 = Math.round(origin.x + cx * cell * scale);
         const x1 = Math.round(origin.x + (cx + 1) * cell * scale);
         const y0 = Math.round(origin.y + cy * cell * scale);
         const y1 = Math.round(origin.y + (cy + 1) * cell * scale);
-        ctx.fillStyle = "rgba(255, 190, 70, " + alpha.toFixed(3) + ")";
+        ctx.fillStyle = "rgba(168, 98, 255, " + alpha.toFixed(3) + ")";
         ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
       }
     }
@@ -3354,6 +3667,16 @@
       }
       ctx.fillStyle = COLORS.landRisky;
       ctx.fill();
+      // Hatch defended cells so they don't differ from safe ones by hue alone.
+      ctx.beginPath();
+      for (let i = 0; i < risky.length; i++) {
+        const c = risky[i];
+        ctx.moveTo(c[0], c[1] + c[3]);
+        ctx.lineTo(c[0] + c[2], c[1]);
+      }
+      ctx.strokeStyle = COLORS.landHatch;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
     }
   }
 
@@ -3568,20 +3891,19 @@
     }
     ctx.strokeStyle = COLORS.tradeShip;
     ctx.lineWidth = 1.5;
-    setDash(ctx, [3, 3]);
     ctx.stroke();
-    setDash(ctx, null);
   }
 
-  function drawTransportHover(ctx, transport, origin, scale) {
-    const sx = origin.x + transport.x * scale;
-    const sy = origin.y + transport.y * scale;
+  // Cyan ring on the unit an action would apply to.
+  function drawActionTarget(ctx, unit, label, origin, scale) {
+    const sx = origin.x + unit.x * scale;
+    const sy = origin.y + unit.y * scale;
     ctx.beginPath();
     ctx.arc(sx, sy, 12, 0, Math.PI * 2);
     ctx.strokeStyle = COLORS.cyan;
     ctx.lineWidth = 2;
     ctx.stroke();
-    drawLabel(ctx, "Alt+X intercept", sx, sy - 18, "#7ad7ff");
+    drawLabel(ctx, label, sx, sy - 18, "#7ad7ff");
   }
 
   function drawLeadMarker(ctx, game, cache, transport, lead, ghost, origin, scale) {
@@ -3673,6 +3995,12 @@
     }
 
     setTrayVisible(true);
+    // Until it has been dragged somewhere, keep the toolbar clear of the
+    // leaderboard as that opens and grows, but never move it under the pointer.
+    if (!trayPos && !pointer.overTray && Date.now() - lastAutoPlace >= 500) {
+      lastAutoPlace = Date.now();
+      placeTray();
+    }
     let origin = null;
     let scale = 0;
     try {
@@ -3722,9 +4050,11 @@
     }
 
     let cursor = null;
-    if (pointer.inside) {
+    if (pointer.inside && !pointer.overTray) {
       cursor = worldUnderPointer(camera, pointer.x, pointer.y);
     }
+    trackHover(game, cache, intel, cursor);
+    syncActions(game, cache, intel);
     const ghost = getGhostStructure();
     const betray = shiftDown || betrayPinned;
 
@@ -3738,7 +4068,8 @@
       (betray ? 16 : 0) |
       (interceptMarker ? 32 : 0) |
       (landingOn ? 64 : 0) |
-      (profitsOn ? 128 : 0);
+      (profitsOn ? 128 : 0) |
+      (pointer.overTray ? 256 : 0);
     const sig = [
       cache.stamp,
       Math.round(origin.x * 10),
@@ -3801,10 +4132,18 @@
       intel,
       cursor ? cursor.x : NaN,
       cursor ? cursor.y : NaN,
-      8,
+      BOAT_HOVER_RADIUS,
     );
     if (hoverTransport) {
-      drawTransportHover(overlayCtx, hoverTransport, origin, scale);
+      drawActionTarget(overlayCtx, hoverTransport, "Alt+X intercept", origin, scale);
+    }
+
+    // On the toolbar, show which boat and silo its action buttons will act on.
+    if (pointer.overTray && cache.me) {
+      const boat = rememberedBoat(game, cache, intel);
+      if (boat) drawActionTarget(overlayCtx, boat, "Intercept boat", origin, scale);
+      const silo = rememberedSilo(cache, intel);
+      if (silo) drawActionTarget(overlayCtx, silo, "Upgrade silo", origin, scale);
     }
 
     // While aiming an Atom / Hydrogen bomb, mark where to aim at a transport
@@ -3847,9 +4186,9 @@
   // ---------------------------------------------------------------------------
   // Pointer tracking + badge update loop
   // ---------------------------------------------------------------------------
-  const pointer = { x: 0, y: 0, inside: false };
-  // Last cursor position over the map itself (not over our toolbar), so the
-  // toolbar's action buttons still target the tile you were hovering.
+  const pointer = { x: 0, y: 0, inside: false, overTray: false };
+  // Last cursor position over the map itself (not over our toolbar), which is
+  // what the action hotkeys apply to.
   const mapPointer = { x: 0, y: 0, has: false };
   let rafId = 0;
   let lastError = null;
@@ -3871,66 +4210,29 @@
       }
 
       const cache = collectSams(game);
-      const ghost = getGhostStructure();
-      const actionPending = action !== null && cache.tick < action.untilTick;
-      if (TOOLTIP_ONLY_WHILE_AIMING && !ghost && !actionPending) {
-        // Nothing to aim: no cursor tooltip, and nothing to re-render until the
-        // next action/ghost/pointer move.
-        setHostVisible(false);
+      const actionNow = action !== null && cache.tick < action.untilTick ? action : null;
+      // Over the toolbar there is no tile to judge, only action feedback.
+      const ghost = pointer.overTray ? null : getGhostStructure();
+      const hovering = !pointer.overTray && !TOOLTIP_ONLY_WHILE_AIMING;
+      if (!ghost && !hovering) {
+        if (!actionNow) {
+          // Nothing to aim: no cursor tooltip, and nothing to re-render until
+          // the next action/ghost/pointer move.
+          setHostVisible(false);
+          return;
+        }
+        mountHost();
+        setHostVisible(true);
+        renderBadge({ verdict: actionNow });
+        place(pointer.x, pointer.y);
         return;
       }
-      const intel = collectIntel(game, cache);
-      const cov = coverageAt(cache, world.x, world.y, shiftDown || betrayPinned);
-      const incoming = collectIncomingNukes(game, cache);
-      const tileX = Math.floor(world.x);
-      const tileY = Math.floor(world.y);
-      const attack = evaluateAttack(game, cache, intel, tileX, tileY);
-      let coach = ghost
-        ? evaluatePlacement(game, cache, intel, ghost, tileX, tileY)
-        : null;
-      if (coach && NUKE_GHOSTS.has(ghost) && cache.me) {
-        const lt = nearestEnemyTransport(
-          game,
-          cache,
-          intel,
-          world.x,
-          world.y,
-          LEAD_SEARCH_RADIUS,
-        );
-        const lead = lt ? computeNukeLead(game, cache, intel, lt, ghost) : null;
-        if (lead) {
-          const ahead = Math.hypot(lead.x - lt.x, lead.y - lt.y);
-          coach = {
-            text: coach.text + " · lead +" + Math.round(ahead) + "t for transport",
-            state: coach.state,
-          };
-        }
-      }
-      const topTarget =
-        cov.spectating || intel.targets.length === 0 ? null : intel.targets[0];
-      const weak = topTarget
-        ? {
-            text:
-              "Weak: " +
-              truncate(topTarget.name, 20) +
-              " · " +
-              fmtAmount(topTarget.troops) +
-              " trp · " +
-              fmtAmount(topTarget.tiles) +
-              " tiles · " +
-              Math.round(topTarget.dist) +
-              "t away",
-          }
-        : null;
 
+      const view = buildView(game, cache, ghost, world);
+      view.action = actionNow;
       mountHost();
       setHostVisible(true);
-      renderCoverage(cov);
-      renderIncoming(incoming);
-      renderSimple(attackEl, attack);
-      renderSimple(coachEl, coach);
-      renderSimple(weakEl, weak);
-      renderAction(cache.tick);
+      renderBadge(view);
       place(pointer.x, pointer.y);
     } catch (err) {
       setHostVisible(false);
@@ -3939,6 +4241,50 @@
         console.warn("[OpenFront Assistant] update failed:", err);
       }
     }
+  }
+
+  // What the badge says about a tile, by what the player is about to do there.
+  function buildView(game, cache, ghost, world) {
+    const intel = collectIntel(game, cache);
+    const cov = coverageAt(cache, world.x, world.y, shiftDown || betrayPinned);
+    const tileX = Math.floor(world.x);
+    const tileY = Math.floor(world.y);
+    const coach = ghost
+      ? evaluatePlacement(game, cache, intel, ghost, tileX, tileY)
+      : null;
+    const view = { cov: cov, betray: cov.betray };
+
+    if (NUKE_TYPES.has(ghost)) {
+      view.verdict = nukeVerdict(ghost, cov);
+      view.missiles = nukeMissileLine(ghost, cov);
+      view.detail = coach;
+      // The verdict covers enemy launchers and yours never fire at your own
+      // nuke, but an ally's would if you broke the alliance.
+      if (cov.allied === 0) view.cov = null;
+    } else if (coach) {
+      view.verdict = coach;
+      view.detail = coach.detail ? { text: coach.detail } : null;
+    } else {
+      view.verdict = coverVerdict(cov);
+      view.missiles = coverMissileLine(cov);
+    }
+
+    // Who to fight only matters when attacking, not when placing a building.
+    if (!coach || NUKE_TYPES.has(ghost) || ghost === "Transport") {
+      view.attack = evaluateAttack(game, cache, intel, tileX, tileY);
+      const target = weakMarkersOn && !cov.spectating ? intel.targets[0] : null;
+      if (target) {
+        view.weak = {
+          text:
+            "Weakest: " +
+            truncate(target.name, 20) +
+            " · " +
+            fmtAmount(target.troops) +
+            " troops",
+        };
+      }
+    }
+    return view;
   }
 
   function requestUpdate() {
@@ -3957,7 +4303,9 @@
       pointer.inside = true;
       // Events from inside the toolbar's shadow DOM are retargeted to trayHost
       // here on window, so a move over the toolbar keeps the last map position.
-      if (e.target !== trayHost) {
+      pointer.overTray = e.target === trayHost;
+      if (!pointer.overTray) {
+        siloArm = null; // leaving the toolbar cancels a pending confirmation
         mapPointer.x = e.clientX;
         mapPointer.y = e.clientY;
         mapPointer.has = true;
