@@ -235,6 +235,7 @@ function makePlayer(id, name) {
     _troops: 0,
     _tiles: 0,
     _gold: 0n,
+    _tradeGold: 0,
     _alive: true,
     _spawned: true,
     _loc: null,
@@ -244,6 +245,7 @@ function makePlayer(id, name) {
     troops: () => p._troops,
     numTilesOwned: () => p._tiles,
     gold: () => p._gold,
+    tradeGold: () => p._tradeGold,
     isAlive: () => p._alive,
     hasSpawned: () => p._spawned,
     isPlayer: () => true,
@@ -321,6 +323,9 @@ function addUnit(unitType, opts = {}) {
     level: opts.level ?? 1,
     missileTimerQueue: opts.queue ?? [],
     targetTile: opts.targetTile ?? null,
+    targetUnitId: opts.targetUnitId ?? null,
+    trainType: opts.trainType ?? null,
+    hasTrainStation: opts.hasTrainStation ?? false,
     waitTicks: opts.waitTicks ?? 0,
     samUpgradeStartTick: opts.upgrade?.startTick ?? null,
     samUpgradeStartRange: opts.upgrade?.startRange ?? null,
@@ -360,6 +365,16 @@ function addPort(opts = {}) {
 function addCity(opts = {}) {
   return addUnit("City", opts);
 }
+function addFactory(opts = {}) {
+  return addUnit("Factory", { ownerID: 1, hasTrainStation: true, ...opts });
+}
+function addTrain(opts = {}) {
+  return addUnit("Train", {
+    ownerID: 1,
+    trainType: 0, // Engine
+    ...opts,
+  });
+}
 function setPlan(unit, { startTick, ticksPerStep, refs }) {
   plans.set(unit.id, {
     planId: (plans.get(unit.id)?.planId ?? 0) + 1,
@@ -376,6 +391,7 @@ function resetPlayers() {
     p._troops = 0;
     p._tiles = 0;
     p._gold = 0n;
+    p._tradeGold = 0;
     p._alive = true;
     p._spawned = true;
     p._loc = null;
@@ -554,6 +570,7 @@ function hud() {
     legendSamHidden: legend?.children[0]?.hidden,
     legendTradeHidden: legend?.children[1]?.hidden,
     legendLandingHidden: legend?.children[2]?.hidden,
+    legendProfitsHidden: legend?.children[3]?.hidden,
     breakdown,
     chips,
   };
@@ -616,7 +633,7 @@ moveToWorld(50, 50);
 const h0 = hud();
 assert.equal(h0.visible, false, "cursor badge hidden while no nuke/building is selected");
 const tr = tray();
-for (const name of ["rings", "heatmap", "trade", "weak", "landing", "betray"]) {
+for (const name of ["rings", "heatmap", "trade", "weak", "landing", "profits", "betray"]) {
   assert.equal(tr.buttons[name].dataset.on, "0", name + " is off by default");
   assert.equal(tr.buttons[name].dataset.act, name);
 }
@@ -1917,5 +1934,169 @@ trader3.isActive = false;
 bump();
 assert.equal(Number(tray().tradeLost), tl0 + 2, "my trade ship vanishing away from its port counts as lost");
 assert.equal(Number(tray().tradeCaptured), tc0 + 1);
+
+// ===========================================================================
+// 17. Port & factory profitability overlay (Alt+P / toolbar "Port/factory profits")
+// ===========================================================================
+resetUnits(15000);
+ownerOfTile = () => 1;
+me._loc = { x: 60, y: 60 };
+const profMyPort = addPort({ x: 60, y: 60, ownerID: 1, hasTrainStation: true });
+const eneprofMyPort = addPort({ x: 100, y: 60, ownerID: 2, hasTrainStation: true });
+bump();
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(
+  ctx.labels().filter((t) => t.startsWith("Port L") || t.startsWith("Factory L")).length,
+  0,
+  "profit pLabels are off by default",
+);
+
+// Alt+P turns the overlay on; the legend gains a Profits group.
+key("KeyP");
+assert.equal(storageData["samCoverage.profits"], "1");
+assert.equal(tray().buttons.profits.dataset.on, "1");
+h = hud();
+assert.equal(h.legend.hidden, false);
+assert.equal(h.legendProfitsHidden, false);
+assert.equal(h.legendSamHidden, true);
+assert.equal(h.legendTradeHidden, true);
+assert.equal(h.legendLandingHidden, true);
+flushFrames(2);
+ctx = overlayCtx();
+assert.equal(
+  ctx.labels().filter((t) => t === "Port L1 · 0/min").length,
+  2,
+  "idle ports are labelled 0/min",
+);
+
+// A trade ship from the enemy port arrives at mine: both port owners gain 60k
+// tradeGold, so both ports show 60k per 30 s window = +120.0k/min.
+const profShipA = addTradeShip({ x: 100, y: 60, ownerID: 2, targetUnitId: profMyPort.id });
+bump(); // seen at its source port tile (eneprofMyPort)
+profShipA.pos = ref(61, 60); // just off my port
+profShipA.isActive = false;
+p2._tradeGold += 60000;
+me._tradeGold += 60000;
+bump();
+flushFrames(2);
+ctx = overlayCtx();
+let profPortLabels = ctx.labels().filter((t) => t.startsWith("Port L"));
+assert.equal(
+  profPortLabels.filter((t) => t === "Port L1 · +120.0k/min").length,
+  2,
+  "both source and destination ports are credited with the arrival payout",
+);
+
+// The rolling 30 s window rolls off: after 30 s without arrivals the rate is 0.
+tick += 301;
+refresh();
+flushFrames(2);
+ctx = overlayCtx();
+profPortLabels = ctx.labels().filter((t) => t.startsWith("Port L"));
+assert.equal(
+  profPortLabels.filter((t) => t === "Port L1 · 0/min").length,
+  2,
+  "profit rate drops back to 0/min once the payout leaves the 30 s window",
+);
+
+// A captured ship arriving pays piracy gold, not port trade: no port credit.
+const profShipB = addTradeShip({ x: 100, y: 60, ownerID: 2, targetUnitId: profMyPort.id });
+bump();
+profShipB.ownerID = 3; // captured en route
+bump();
+profShipB.pos = ref(61, 60);
+profShipB.isActive = false;
+p3._tradeGold += 50000;
+bump();
+flushFrames(2);
+ctx = overlayCtx();
+profPortLabels = ctx.labels().filter((t) => t.startsWith("Port L"));
+assert.equal(
+  profPortLabels.filter((t) => t === "Port L1 · 0/min").length,
+  2,
+  "captured ships arriving do not add port trade income",
+);
+
+// --- Factories: a train spawned at a factory stops at my port ---
+const profFactory = addFactory({ x: 80, y: 80, ownerID: 1 });
+bump();
+const profTrain = addTrain({ x: 80, y: 80, ownerID: 1 });
+bump(); // registered at the factory (Factory stop pays nothing and is not visited)
+ctx = overlayCtx();
+assert.ok(ctx.labels().includes("Factory L1 · 0/min"), "factory labelled 0/min before any stops");
+assert.equal(
+  ctx.labels().filter((t) => t === "Port L1 · +20.0k/min").length,
+  0,
+  "starting at the factory station is not a paid stop",
+);
+
+profTrain.pos = ref(60, 60); // stops at my port (same owner → self relation → 10k)
+bump();
+flushFrames(2);
+ctx = overlayCtx();
+let pLabels = ctx.labels();
+assert.equal(
+  pLabels.filter((t) => t === "Factory L1 · +20.0k/min").length,
+  1,
+  "factory credited 10k per stop (×2 for the 30 s window = +20.0k/min)",
+);
+assert.equal(
+  pLabels.filter((t) => t === "Port L1 · +20.0k/min").length,
+  1,
+  "stopped port credited the same stop payout",
+);
+
+// Staying at the station must not count as another stop.
+bump();
+flushFrames(2);
+pLabels = overlayCtx().labels();
+assert.equal(pLabels.filter((t) => t === "Factory L1 · +20.0k/min").length, 1);
+
+// A foreign factory's train stopping at my port: other relation → 25k, paid to
+// the foreign factory's owner and to my port (external train trade).
+const eneprofFactory = addFactory({ x: 120, y: 120, ownerID: 2 });
+bump();
+const eneprofTrain = addTrain({ x: 120, y: 120, ownerID: 2 });
+bump();
+eneprofTrain.pos = ref(60, 60);
+bump();
+flushFrames(2);
+pLabels = overlayCtx().labels();
+assert.ok(pLabels.includes("Factory L1 · +50.0k/min"), "foreign train's factory credited 25k");
+assert.ok(pLabels.includes("Port L1 · +70.0k/min"), "my port credited both train stops (10k + 25k)");
+assert.equal(pLabels.filter((t) => t === "Port L1 · 0/min").length, 1, "enemy port still idle");
+
+// Leaving the station and coming back counts as a new stop.
+eneprofTrain.pos = ref(150, 150);
+bump();
+eneprofTrain.pos = ref(60, 60);
+bump();
+flushFrames(2);
+pLabels = overlayCtx().labels();
+assert.ok(pLabels.includes("Port L1 · +120.0k/min"), "second stop adds another 25k to the port");
+assert.ok(pLabels.includes("Factory L1 · +100.0k/min"), "second stop adds another 25k to the foreign factory");
+
+// Toolbar button toggles the overlay and its legend group.
+clickTray("profits");
+assert.equal(storageData["samCoverage.profits"], "0");
+assert.equal(tray().buttons.profits.dataset.on, "0");
+assert.equal(hud().legendProfitsHidden, true);
+assert.equal(hud().legend.hidden, true, "legend hidden again with every overlay off");
+ctx = overlayCtx();
+assert.equal(
+  ctx.labels().filter((t) => t.startsWith("Port L") || t.startsWith("Factory L")).length,
+  0,
+  "profit pLabels disappear when toggled off",
+);
+clickTray("profits");
+assert.equal(storageData["samCoverage.profits"], "1");
+flushFrames(2);
+assert.ok(
+  overlayCtx().labels().some((t) => t.startsWith("Factory L")),
+  "pLabels return when toggled back on",
+);
+key("KeyP");
+assert.equal(storageData["samCoverage.profits"], "0");
 
 console.log("All SAM coverage userscript tests passed.");
