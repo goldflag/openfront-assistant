@@ -1,12 +1,12 @@
 // ==UserScript==
-// @name         OpenFront SAM Coverage
-// @namespace    local.openfront.sam-coverage
+// @name         OpenFront Assistant
+// @namespace    local.openfront.assistant
 // @version      5.0.0
 // @description  OpenFront tactical helper with an in-game toolbar: SAM coverage with saturation + reload countdown, enemy SAM heatmap, enemy range rings, incoming-nuke check, attack estimator, weakest nearby targets, placement coach, trade-traffic heat, landing zones, port/factory profit labels, transport intercept & nuke-lead markers, mega-silo upgrades, and a built/captured/destroyed/lost tally.
 // @homepageURL  https://github.com/goldflag/openfront-assistant
 // @supportURL   https://github.com/goldflag/openfront-assistant/issues
-// @updateURL    https://raw.githubusercontent.com/goldflag/openfront-assistant/main/sam-coverage.user.js
-// @downloadURL  https://raw.githubusercontent.com/goldflag/openfront-assistant/main/sam-coverage.user.js
+// @updateURL    https://raw.githubusercontent.com/goldflag/openfront-assistant/main/openfront-assistant.user.js
+// @downloadURL  https://raw.githubusercontent.com/goldflag/openfront-assistant/main/openfront-assistant.user.js
 // @match        https://openfront.io/*
 // @match        https://*.openfront.io/*
 // @run-at       document-idle
@@ -39,14 +39,14 @@
   const INTERCEPT_KEY = "KeyX"; // send nearest warships to intercept hovered enemy transport
   const SILO_KEY = "KeyU"; // bulk-upgrade hovered missile silo (+ up to 50 levels)
 
-  const STORE_HEATMAP = "samCoverage.heatmap";
-  const STORE_RINGS = "samCoverage.rings";
-  const STORE_TRADE = "samCoverage.tradeHeat";
-  const STORE_WEAK = "samCoverage.weakMarkers";
-  const STORE_LANDING = "samCoverage.landingZones";
-  const STORE_PROFITS = "samCoverage.profits";
-  const STORE_BETRAY = "samCoverage.betrayPinned";
-  const STORE_TRAY_OPEN = "samCoverage.trayOpen";
+  const STORE_HEATMAP = "openfrontAssistant.heatmap";
+  const STORE_RINGS = "openfrontAssistant.rings";
+  const STORE_TRADE = "openfrontAssistant.tradeHeat";
+  const STORE_WEAK = "openfrontAssistant.weakMarkers";
+  const STORE_LANDING = "openfrontAssistant.landingZones";
+  const STORE_PROFITS = "openfrontAssistant.profits";
+  const STORE_BETRAY = "openfrontAssistant.betrayPinned";
+  const STORE_TRAY_OPEN = "openfrontAssistant.trayOpen";
 
   const RING_READY = "rgba(255, 92, 92, 0.5)";
   const RING_RELOADING = "rgba(255, 92, 92, 0.3)";
@@ -114,7 +114,9 @@
   // @match        http://localhost:3000/*
   // @match        http://localhost:9000/*
 
-  if (window.__openfrontSamCoverage) return;
+  // Old flag is kept for cross-version duplicate protection (older installs check it).
+  if (window.__openfrontAssistant || window.__openfrontSamCoverage) return;
+  window.__openfrontAssistant = true;
   window.__openfrontSamCoverage = true;
 
   // ---------------------------------------------------------------------------
@@ -157,7 +159,7 @@
   // HUD (Shadow DOM so the game's CSS can't touch it)
   // ---------------------------------------------------------------------------
   const host = document.createElement("div");
-  host.id = "openfront-sam-coverage";
+  host.id = "openfront-assistant-badge";
   host.style.position = "fixed";
   host.style.left = "0";
   host.style.top = "0";
@@ -391,7 +393,7 @@
   // Map overlay canvas (heatmap + rings + markers), under the game's HUD
   // ---------------------------------------------------------------------------
   const overlay = document.createElement("canvas");
-  overlay.id = "openfront-sam-coverage-overlay";
+  overlay.id = "openfront-assistant-overlay";
   overlay.style.position = "fixed";
   overlay.style.left = "0";
   overlay.style.top = "0";
@@ -413,7 +415,7 @@
   // In-game toolbar + tally (always-visible clickable UI, so hotkeys are optional)
   // ---------------------------------------------------------------------------
   const trayHost = document.createElement("div");
-  trayHost.id = "openfront-sam-tray";
+  trayHost.id = "openfront-assistant-tray";
   trayHost.style.position = "fixed";
   trayHost.style.left = "8px";
   trayHost.style.top = "38%";
@@ -2819,7 +2821,7 @@
       bus.emit(new Ctor(...args));
       return true;
     } catch (err) {
-      console.warn("[SAM Coverage] intent failed:", err);
+      console.warn("[OpenFront Assistant] intent failed:", err);
       return false;
     }
   }
@@ -3934,7 +3936,7 @@
       setHostVisible(false);
       if (err !== lastError) {
         lastError = err;
-        console.warn("[SAM Coverage] update failed:", err);
+        console.warn("[OpenFront Assistant] update failed:", err);
       }
     }
   }

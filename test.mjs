@@ -1,10 +1,10 @@
-// Node smoke test for sam-coverage.user.js — no dependencies.
+// Node smoke test for openfront-assistant.user.js — no dependencies.
 // Run: node test.mjs
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 
-const script = readFileSync(new URL("./sam-coverage.user.js", import.meta.url), "utf8");
+const script = readFileSync(new URL("./openfront-assistant.user.js", import.meta.url), "utf8");
 
 // --- Tiny fake DOM ---------------------------------------------------------
 class FakeCtx {
@@ -431,7 +431,7 @@ const sandbox = {
 win.window = win;
 win.document = doc;
 vm.createContext(sandbox);
-vm.runInContext(script, sandbox, { filename: "sam-coverage.user.js" });
+vm.runInContext(script, sandbox, { filename: "openfront-assistant.user.js" });
 
 function flushRaf() {
   const q = rafQueue;
@@ -522,12 +522,12 @@ function findById(id) {
   return null;
 }
 function overlayCtx() {
-  const c = findById("openfront-sam-coverage-overlay");
+  const c = findById("openfront-assistant-overlay");
   assert.ok(c, "overlay canvas is mounted");
   return c._ctx;
 }
 function hud() {
-  const host = findById("openfront-sam-coverage");
+  const host = findById("openfront-assistant-badge");
   assert.ok(host, "host is mounted");
   const all = [];
   (function walk(node) {
@@ -577,7 +577,7 @@ function hud() {
 }
 
 function tray() {
-  const host = findById("openfront-sam-tray");
+  const host = findById("openfront-assistant-tray");
   assert.ok(host, "tray is mounted");
   const all = [];
   (function walk(node) {
@@ -902,7 +902,7 @@ assert.equal(ctx.totalRects, 0, "no heatmap while heatmap is off");
 
 // Alt+R turns the enemy rings on (default is off).
 key("KeyR");
-assert.equal(storageData["samCoverage.rings"], "1");
+assert.equal(storageData["openfrontAssistant.rings"], "1");
 flushFrames(2);
 ctx = overlayCtx();
 assert.equal(ctx.totalArcs, 2, "rings are drawn for enemy SAMs only");
@@ -927,7 +927,7 @@ assert.equal(active.dash.length, 0);
 // Alt+H turns the heatmap on → grid cells are filled, legend appears.
 assert.equal(hud().legend.hidden, true);
 key("KeyH");
-assert.equal(storageData["samCoverage.heatmap"], "1");
+assert.equal(storageData["openfrontAssistant.heatmap"], "1");
 h = hud();
 assert.equal(h.legend.hidden, false, "legend shows while heatmap is on");
 assert.equal(h.legendSamHidden, false);
@@ -940,7 +940,7 @@ assert.ok(ctx.totalArcs > 0, "rings still drawn while heatmap is on");
 
 // Alt+R turns the rings off; heatmap stays.
 key("KeyR");
-assert.equal(storageData["samCoverage.rings"], "0");
+assert.equal(storageData["openfrontAssistant.rings"], "0");
 flushFrames(2);
 ctx = overlayCtx();
 assert.equal(ctx.totalArcs, 0, "rings hidden after Alt+R");
@@ -948,7 +948,7 @@ assert.ok(ctx.totalRects > 0, "heatmap remains after rings are turned off");
 
 // Alt+H turns the heatmap off → overlay is cleared and stays empty.
 key("KeyH");
-assert.equal(storageData["samCoverage.heatmap"], "0");
+assert.equal(storageData["openfrontAssistant.heatmap"], "0");
 assert.equal(hud().legend.hidden, true);
 flushFrames(2);
 ctx = overlayCtx();
@@ -971,11 +971,11 @@ assert.equal(overlayCtx().totalRects, 0, "Alt+Shift+H is not a toggle");
 
 // The keyup of a consumed hotkey is swallowed too.
 key("KeyH");
-assert.equal(storageData["samCoverage.heatmap"], "1");
+assert.equal(storageData["openfrontAssistant.heatmap"], "1");
 const swallowed = keyUp("KeyH");
 assert.equal(swallowed.stopped, true, "keyup of a consumed hotkey is swallowed");
 key("KeyH");
-assert.equal(storageData["samCoverage.heatmap"], "0");
+assert.equal(storageData["openfrontAssistant.heatmap"], "0");
 
 // ===========================================================================
 // 5. Badge placement, lifecycle, fullscreen
@@ -1004,7 +1004,7 @@ panel.game = null;
 moveTo(200, 150);
 assert.equal(hud().visible, false, "badge hidden when no game is running");
 flushFrames(2);
-assert.equal(findById("openfront-sam-tray").style.display, "none", "toolbar hidden when no game is running");
+assert.equal(findById("openfront-assistant-tray").style.display, "none", "toolbar hidden when no game is running");
 assert.equal(overlayCtx().totalArcs, 0, "overlay cleared when no game is running");
 assert.equal(overlayCtx().totalRects, 0);
 panel.game = game;
@@ -1012,14 +1012,14 @@ moveToWorld(50, 50);
 assert.equal(hud().visible, true);
 flushFrames(2);
 assert.ok(overlayCtx().totalArcs > 0);
-assert.equal(findById("openfront-sam-tray").style.display, "block", "toolbar returns in game");
+assert.equal(findById("openfront-assistant-tray").style.display, "block", "toolbar returns in game");
 
 // Fullscreen: both the badge and the overlay move into the fullscreen element.
 const fsEl = new El("div");
 doc.fullscreenElement = fsEl;
 for (const fn of doc.listeners.fullscreenchange || []) fn({});
 assert.equal(hud().host.parentNode, fsEl);
-assert.equal(findById("openfront-sam-coverage-overlay").parentNode, fsEl);
+assert.equal(findById("openfront-assistant-overlay").parentNode, fsEl);
 doc.fullscreenElement = null;
 for (const fn of doc.listeners.fullscreenchange || []) fn({});
 
@@ -1108,7 +1108,7 @@ assert.equal(
 
 // Alt+W turns the weak-target markers on.
 key("KeyW");
-assert.equal(storageData["samCoverage.weakMarkers"], "1");
+assert.equal(storageData["openfrontAssistant.weakMarkers"], "1");
 flushFrames(2);
 
 // Overlay markers for the top 3 (all three are on-screen at this zoom).
@@ -1125,7 +1125,7 @@ assert.equal(hud().legend.hidden, true, "weak markers don't force a legend");
 
 // Alt+W hides the markers; the badge row stays.
 key("KeyW");
-assert.equal(storageData["samCoverage.weakMarkers"], "0");
+assert.equal(storageData["openfrontAssistant.weakMarkers"], "0");
 ctx = overlayCtx();
 assert.equal(
   ctx.labels().filter((t) => t.startsWith("#")).length,
@@ -1135,7 +1135,7 @@ assert.equal(
 assert.equal(hud().weak.hidden, false, "badge weak row still shown");
 key("KeyW");
 flushFrames(2);
-assert.equal(storageData["samCoverage.weakMarkers"], "1");
+assert.equal(storageData["openfrontAssistant.weakMarkers"], "1");
 assert.ok(overlayCtx().labels().includes("#1 Green Tribe · 8.00k · 30t"));
 
 // ===========================================================================
@@ -1311,7 +1311,7 @@ ctx = overlayCtx();
 assert.equal(ctx.fillRects.length, 0, "no trade heat while Alt+T mode is off");
 
 key("KeyT");
-assert.equal(storageData["samCoverage.tradeHeat"], "1");
+assert.equal(storageData["openfrontAssistant.tradeHeat"], "1");
 h = hud();
 assert.equal(h.legend.hidden, false);
 assert.equal(h.legendSamHidden, true);
@@ -1324,7 +1324,7 @@ const shipRings = ctx.strokesByStyle("rgba(255, 209, 102, 0.9)").find((s) => s.d
 assert.ok(shipRings && shipRings.arcs === 4, "4 hostile trade ships are ringed (own + ally excluded)");
 
 key("KeyT");
-assert.equal(storageData["samCoverage.tradeHeat"], "0");
+assert.equal(storageData["openfrontAssistant.tradeHeat"], "0");
 assert.equal(hud().legend.hidden, true);
 flushFrames(2);
 ctx = overlayCtx();
@@ -1345,7 +1345,7 @@ flushFrames(2);
 assert.equal(overlayCtx().fills.filter((f) => f.style === "rgba(86, 211, 100, 0.32)").length, 0);
 
 key("KeyL");
-assert.equal(storageData["samCoverage.landingZones"], "1");
+assert.equal(storageData["openfrontAssistant.landingZones"], "1");
 h = hud();
 assert.equal(h.legend.hidden, false);
 assert.equal(h.legendSamHidden, true);
@@ -1376,7 +1376,7 @@ assert.ok(
 
 // My own coast is not part of the enemy landing overlay.
 key("KeyL");
-assert.equal(storageData["samCoverage.landingZones"], "0");
+assert.equal(storageData["openfrontAssistant.landingZones"], "0");
 assert.equal(hud().legend.hidden, true);
 flushFrames(2);
 ctx = overlayCtx();
@@ -1652,51 +1652,51 @@ assert.equal(overlayCtx().totalArcs, 1, "enemy ring only");
 
 // Clicking SAM rings turns them off and persists.
 clickTray("rings");
-assert.equal(storageData["samCoverage.rings"], "0");
+assert.equal(storageData["openfrontAssistant.rings"], "0");
 assert.equal(tray().buttons.rings.dataset.on, "0");
 assert.equal(overlayCtx().totalArcs, 0, "rings hidden after toolbar click");
 
 // Clicking SAM heat toggles the heatmap on and off.
 clickTray("heatmap");
-assert.equal(storageData["samCoverage.heatmap"], "1");
+assert.equal(storageData["openfrontAssistant.heatmap"], "1");
 assert.equal(tray().buttons.heatmap.dataset.on, "1");
 assert.equal(hud().legendSamHidden, false);
 assert.ok(overlayCtx().totalRects > 0, "heatmap drawn after toolbar click");
 clickTray("heatmap");
-assert.equal(storageData["samCoverage.heatmap"], "0");
+assert.equal(storageData["openfrontAssistant.heatmap"], "0");
 assert.equal(tray().buttons.heatmap.dataset.on, "0");
 assert.equal(overlayCtx().totalRects, 0);
 
 // Trade heat toggle.
 clickTray("trade");
-assert.equal(storageData["samCoverage.tradeHeat"], "1");
+assert.equal(storageData["openfrontAssistant.tradeHeat"], "1");
 assert.equal(hud().legendTradeHidden, false);
 clickTray("trade");
-assert.equal(storageData["samCoverage.tradeHeat"], "0");
+assert.equal(storageData["openfrontAssistant.tradeHeat"], "0");
 
 // Landing toggle.
 clickTray("landing");
-assert.equal(storageData["samCoverage.landingZones"], "1");
+assert.equal(storageData["openfrontAssistant.landingZones"], "1");
 assert.equal(hud().legendLandingHidden, false);
 clickTray("landing");
-assert.equal(storageData["samCoverage.landingZones"], "0");
+assert.equal(storageData["openfrontAssistant.landingZones"], "0");
 assert.equal(hud().legend.hidden, true, "legend hides once every overlay is off");
 
 // Weak markers toggle.
 clickTray("weak");
-assert.equal(storageData["samCoverage.weakMarkers"], "0");
+assert.equal(storageData["openfrontAssistant.weakMarkers"], "0");
 clickTray("weak");
-assert.equal(storageData["samCoverage.weakMarkers"], "1");
+assert.equal(storageData["openfrontAssistant.weakMarkers"], "1");
 
 // Rings back on for the betray check.
 clickTray("rings");
-assert.equal(storageData["samCoverage.rings"], "1");
+assert.equal(storageData["openfrontAssistant.rings"], "1");
 flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 1);
 
 // Betray button pins the Shift preview without holding Shift.
 clickTray("betray");
-assert.equal(storageData["samCoverage.betrayPinned"], "1");
+assert.equal(storageData["openfrontAssistant.betrayPinned"], "1");
 assert.equal(tray().buttons.betray.dataset.on, "1");
 h = hud();
 assert.equal(h.title, "SAMs covering · betray");
@@ -1704,7 +1704,7 @@ assert.equal(h.chips[0].text, "2 enemy");
 flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 2, "ally ring joins while betray is pinned");
 clickTray("betray");
-assert.equal(storageData["samCoverage.betrayPinned"], "0");
+assert.equal(storageData["openfrontAssistant.betrayPinned"], "0");
 assert.equal(hud().title, "SAMs covering");
 flushFrames(2);
 assert.equal(overlayCtx().totalArcs, 1);
@@ -1712,16 +1712,16 @@ assert.equal(overlayCtx().totalArcs, 1);
 // Collapse / expand the toolbar.
 clickTray("head");
 assert.equal(tray().body.hidden, true, "toolbar collapses");
-assert.equal(storageData["samCoverage.trayOpen"], "0");
+assert.equal(storageData["openfrontAssistant.trayOpen"], "0");
 clickTray("head");
 assert.equal(tray().body.hidden, false, "toolbar expands again");
-assert.equal(storageData["samCoverage.trayOpen"], "1");
+assert.equal(storageData["openfrontAssistant.trayOpen"], "1");
 
 // Toolbar action buttons target the last tile hovered on the map, even after
 // the cursor has moved onto the toolbar itself.
 plans.clear();
 emitted.length = 0;
-const trayHostEl = findById("openfront-sam-tray");
+const trayHostEl = findById("openfront-assistant-tray");
 function moveOntoTray() {
   for (const fn of win.listeners.pointermove || []) {
     fn({ clientX: 30, clientY: 300, shiftKey: false, target: trayHostEl });
@@ -1954,7 +1954,7 @@ assert.equal(
 
 // Alt+P turns the overlay on; the legend gains a Profits group.
 key("KeyP");
-assert.equal(storageData["samCoverage.profits"], "1");
+assert.equal(storageData["openfrontAssistant.profits"], "1");
 assert.equal(tray().buttons.profits.dataset.on, "1");
 h = hud();
 assert.equal(h.legend.hidden, false);
@@ -2079,7 +2079,7 @@ assert.ok(pLabels.includes("Factory L1 · +100.0k/min"), "second stop adds anoth
 
 // Toolbar button toggles the overlay and its legend group.
 clickTray("profits");
-assert.equal(storageData["samCoverage.profits"], "0");
+assert.equal(storageData["openfrontAssistant.profits"], "0");
 assert.equal(tray().buttons.profits.dataset.on, "0");
 assert.equal(hud().legendProfitsHidden, true);
 assert.equal(hud().legend.hidden, true, "legend hidden again with every overlay off");
@@ -2090,13 +2090,13 @@ assert.equal(
   "profit pLabels disappear when toggled off",
 );
 clickTray("profits");
-assert.equal(storageData["samCoverage.profits"], "1");
+assert.equal(storageData["openfrontAssistant.profits"], "1");
 flushFrames(2);
 assert.ok(
   overlayCtx().labels().some((t) => t.startsWith("Factory L")),
   "pLabels return when toggled back on",
 );
 key("KeyP");
-assert.equal(storageData["samCoverage.profits"], "0");
+assert.equal(storageData["openfrontAssistant.profits"], "0");
 
 console.log("All SAM coverage userscript tests passed.");

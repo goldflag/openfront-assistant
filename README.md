@@ -11,7 +11,7 @@ A local [Tampermonkey](https://www.tampermonkey.net/) userscript for [openfront.
 
 It is unofficial, runs entirely in your browser, sends no data anywhere, and only changes what *you* see (plus two actions that emit the same build/move commands as clicking the UI).
 
-**Files:** [`sam-coverage.user.js`](sam-coverage.user.js) (the mod) · [`test.mjs`](test.mjs) (dependency-free smoke tests) · [`README.md`](README.md)
+**Files:** [`openfront-assistant.user.js`](openfront-assistant.user.js) (the mod) · [`test.mjs`](test.mjs) (dependency-free smoke tests) · [`README.md`](README.md)
 
 ---
 
@@ -23,18 +23,18 @@ It is unofficial, runs entirely in your browser, sends no data anywhere, and onl
 2. Open `chrome://extensions` → **Details** on Tampermonkey → enable **Allow User Scripts**. If you can't find the toggle, turn on **Developer mode** (top right of `chrome://extensions`) first, then reopen Details. Recent Chrome will not run userscripts without this.
    - Also enable **Allow access to file URLs** if you want to install by opening the downloaded `.user.js` file from disk.
 3. Add the script — either way:
-   - **One-click:** open <https://raw.githubusercontent.com/goldflag/openfront-assistant/main/sam-coverage.user.js> in Chrome with Tampermonkey installed; Tampermonkey shows its install page → click **Install**. (Tampermonkey checks this URL for updates automatically via `@updateURL`.)
-   - **Manual:** Tampermonkey icon → **Create a new script…** → select all, replace with the contents of `sam-coverage.user.js` → **Cmd/Ctrl+S**.
+   - **One-click:** open <https://raw.githubusercontent.com/goldflag/openfront-assistant/main/openfront-assistant.user.js> in Chrome with Tampermonkey installed; Tampermonkey shows its install page → click **Install**. (Tampermonkey checks this URL for updates automatically via `@updateURL`.)
+   - **Manual:** Tampermonkey icon → **Create a new script…** → select all, replace with the contents of `openfront-assistant.user.js` → **Cmd/Ctrl+S**.
 4. Reload your openfront.io tab and join a game. The Tampermonkey icon should show a small `1`.
 
 ### Safari
 
-Install the *Userscripts* extension from the App Store, enable it for `openfront.io`, add a new script there and paste `sam-coverage.user.js`.
+Install the *Userscripts* extension from the App Store, enable it for `openfront.io`, add a new script there and paste `openfront-assistant.user.js`.
 
 ### Updating
 
 - Installed from the raw URL: Tampermonkey checks for updates on its own schedule (or Tampermonkey dashboard → script → check for updates).
-- Pasted manually: open the script in Tampermonkey, replace all text with the new `sam-coverage.user.js`, **Cmd/Ctrl+S**, reload the game tab.
+- Pasted manually: open the script in Tampermonkey, replace all text with the new `openfront-assistant.user.js`, **Cmd/Ctrl+S**, reload the game tab.
 
 ### First run
 
@@ -224,7 +224,7 @@ A label appears above it (`L1→L2 4.2s`, green = yours, yellow = allied, red = 
 
 ## Tweaking
 
-The constants are at the top of `sam-coverage.user.js`. Edit in Tampermonkey, **Cmd/Ctrl+S**, reload the game tab.
+The constants are at the top of `openfront-assistant.user.js`. Edit in Tampermonkey, **Cmd/Ctrl+S**, reload the game tab.
 
 | Constant | Default | Meaning |
 | --- | --- | --- |
@@ -241,7 +241,7 @@ The constants are at the top of `sam-coverage.user.js`. Edit in Tampermonkey, **
 | `TRADE_HEAT_CELL` / `TRADE_HEAT_DECAY` | 16 / 0.985 | trade heat cell size (tiles) and per-tick decay |
 | `LAUNCH_ALERT_TICKS` | 10 | how long the "SAM just fired" alert stays up |
 
-`TOOLTIP_ONLY_WHILE_AIMING` lives at the top of the script too. Toggles and layout are stored in `localStorage` under `samCoverage.heatmap`, `samCoverage.rings`, `samCoverage.tradeHeat`, `samCoverage.weakMarkers`, `samCoverage.landingZones`, `samCoverage.profits`, `samCoverage.betrayPinned`, `samCoverage.trayOpen` (`"1"` / `"0"`). Every toggle defaults to off except `trayOpen` (the toolbar starts expanded). Clear the keys to reset to defaults.
+`TOOLTIP_ONLY_WHILE_AIMING` lives at the top of the script too. Toggles and layout are stored in `localStorage` under `openfrontAssistant.heatmap`, `openfrontAssistant.rings`, `openfrontAssistant.tradeHeat`, `openfrontAssistant.weakMarkers`, `openfrontAssistant.landingZones`, `openfrontAssistant.profits`, `openfrontAssistant.betrayPinned`, `openfrontAssistant.trayOpen` (`"1"` / `"0"`). Every toggle defaults to off except `trayOpen` (the toolbar starts expanded). Clear the keys to reset to defaults.
 
 ---
 
@@ -252,7 +252,7 @@ The constants are at the top of `sam-coverage.user.js`. Edit in Tampermonkey, **
 - **Everything looks empty after first install.** All overlays start off; switch them on from the toolbar or with the hotkeys.
 - **The tally counts look off.** The tally starts tracking when the script loads (existing own buildings count once as built), resets on each new game, and only credits "destroyed" when the kill is clearly yours (tile you just took, or a building inside your nuke's blast).
 - **The badge always shows 0 for SAMs.** The lobby has SAM Launchers disabled as a modifier, or no SAM is in range — try `Alt+H`/`Alt+R` to see where SAMs actually are.
-- **`Alt+X` or `Alt+U` says "command unavailable".** The script discovers the game's internal intent classes from the EventBus listener list; a game update changed something. Open DevTools (F12 → Console) — the script only logs `[SAM Coverage] …` on failure.
+- **`Alt+X` or `Alt+U` says "command unavailable".** The script discovers the game's internal intent classes from the EventBus listener list; a game update changed something. Open DevTools (F12 → Console) — the script only logs `[OpenFront Assistant] …` on failure.
 - **An overlay is misaligned after a game update.** The script reads `document.querySelector("control-panel").game` / `.uiState` / `.eventBus` and `window.__webglView.renderer.camera`. If the game renames these, the badge hides or the overlay disappears rather than throwing.
 - **Does it work in replays?** Partly: coverage, missiles, upgrade timers and the SAM overlays work, but there is no "my player", so chips, attack, weak targets, incoming nukes, trade rings, landing zones and actions are hidden or inactive.
 
@@ -263,12 +263,12 @@ The constants are at the top of `sam-coverage.user.js`. Edit in Tampermonkey, **
 - **State:** `control-panel.game` is the client GameView (`unitStates()`, `players()`, `ownerID()`, `motionPlans()`, `config()`). SAM launchers live in `unitStates()` as `unitType: "SAM Launcher"` records (position, level, owner, `samUpgrade*`, `missileTimerQueue`). Everything is cached per game tick, which also keeps the script cheap while the game runs at 10 Hz.
 - **Coordinates:** the overlay is a fixed 2D canvas under the HUD; the world→screen mapping comes from `window.__webglView.renderer.camera.worldToScreen` (only the origin and scale are needed).
 - **Intents:** `Alt+X` and `Alt+U` find the `MoveWarshipIntentEvent` / `SendUpgradeStructureIntentEvent` constructors by probing the keys of the EventBus's listener `Map`, then `eventBus.emit(new Ctor(...))` — the same events the game's own UI emits.
-- **UI:** the toolbar and tally live in a Shadow DOM panel (`#openfront-sam-tray`) on the left, below the game's HUD layers. Tally data comes from diffing `unitStates()` each tick (structure `ownerID` / `underConstruction` / `isActive` transitions, trade-ship `ownerID` transitions and destinations, and your own nukes' disappearance for blast credit).
+- **UI:** the toolbar and tally live in a Shadow DOM panel (`#openfront-assistant-tray`) on the left, below the game's HUD layers. Tally data comes from diffing `unitStates()` each tick (structure `ownerID` / `underConstruction` / `isActive` transitions, trade-ship `ownerID` transitions and destinations, and your own nukes' disappearance for blast credit).
 - **Tests:** `node test.mjs` (Node 22+, no dependencies). It loads the userscript into a VM with a fake DOM, 2D canvas, camera, game, players, motion plans and EventBus, and exercises defaults, tooltip gating, the toolbar buttons, incoming alert, tally, port/factory profit tracking, coverage, saturation, countdowns, incoming nukes, upgrade timers, attack estimates, weak targets, every coach mode, overlays, hotkeys, intercept and mega-silo actions, Shift-betray and fullscreen handling.
 
 ### Files
 
-- `sam-coverage.user.js` — the userscript (header `@updateURL`/`@downloadURL` point at this repo's `main` branch)
+- `openfront-assistant.user.js` — the userscript (header `@updateURL`/`@downloadURL` point at this repo's `main` branch)
 - `test.mjs` — smoke tests
 - `README.md` — this file
 
