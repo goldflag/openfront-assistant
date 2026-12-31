@@ -1251,15 +1251,34 @@ assert.equal(h.state, "ok");
 units.clear();
 panel.uiState.ghostStructure = "Port";
 tick = 7300;
-addPort({ x: 45, y: 65, ownerID: 2 });
-addPort({ x: 150, y: 150, ownerID: 2 }); // too far
-addTradeShip({ x: 42, y: 62, ownerID: 2 }); // within 60
-addTradeShip({ x: 100, y: 100, ownerID: 1 }); // farther than 60
-moveToWorld(40.5, 60.5);
-h = hud();
-assert.equal(h.verdict, "Port: 1 trade ship nearby");
-assert.equal(h.detail.text, "1 foreign port within 100 tiles");
-assert.equal(h.state, "info");
+// Land in the west, sea in the east, and a lake inside the land.
+isLandAt = (x, y) => x < 100 && !(x >= 20 && x < 40 && y >= 20 && y < 40);
+// (Terrain is read once per game, on the first port placement: this one.)
+addPort({ x: 198, y: 198, ownerID: 2 });
+const portIncomeAt = (x, y) => {
+  moveToWorld(x + 0.5, y + 0.5);
+  h = hud();
+  const m = /^Port here: \+(\d+)k\/min$/.exec(h.verdict);
+  assert.ok(m, "income at the cursor, got: " + h.verdict);
+  return Number(m[1]);
+};
+const farIncome = portIncomeAt(99, 4); // 293 tiles by sea
+assert.equal(h.detail.text, "Trades with 1 foreign port");
+assert.equal(h.state, "info", "nothing to compare it with before you own a port");
+const nearIncome = portIncomeAt(99, 180); // 117 tiles by sea
+assert.ok(farIncome > nearIncome * 3, `long routes pay more (${farIncome}k vs ${nearIncome}k)`);
+moveToWorld(60.5, 100.5);
+assert.equal(hud().verdict, "Port: no water here");
+moveToWorld(39.5, 30.5);
+assert.equal(hud().verdict, "Port: nobody to trade with", "a lake port reaches nobody");
+assert.equal(hud().state, "warn");
+me.hasEmbargo = (other) => other.smallID() === 2;
+tick += 60; // partners are looked up again every 5 s
+refresh();
+moveToWorld(99.5, 4.5);
+assert.equal(hud().verdict, "Port: nobody to trade with", "embargoed players don't trade");
+delete me.hasEmbargo;
+isLandAt = () => true;
 
 // --- City / Factory --------------------------------------------------------
 panel.uiState.ghostStructure = "City";
@@ -2124,161 +2143,264 @@ assert.equal(Number(tray().tradeLost), tl0 + 2, "my trade ship vanishing away fr
 assert.equal(Number(tray().tradeCaptured), tc0 + 1);
 
 // ===========================================================================
-// 17. Port & factory profitability overlay (Alt+P / toolbar "Port/factory profits")
+// 17. Ports & factories overlay (Alt+P / toolbar)
 // ===========================================================================
+panel.game = { ...game }; // a new match: nothing measured yet
 resetUnits(15000);
-ownerOfTile = () => 1;
 me._loc = { x: 60, y: 60 };
-const profMyPort = addPort({ x: 60, y: 60, ownerID: 1, hasTrainStation: true });
-const eneprofMyPort = addPort({ x: 100, y: 60, ownerID: 2, hasTrainStation: true });
+const GOLD = { best: "#6ee787", some: "#ffd866", none: "#c3cad2", lost: "#ff9c94" };
+// Gold labels on the map, as { text, x, y, style }.
+const goldLabels = () =>
+  overlayCtx().texts.filter((t) => t.kind === "fill" && /^([+−]\d|0$)/.test(t.text));
+const goldTexts = () => goldLabels().map((t) => t.text);
+function econRows() {
+  const box = (function find(node) {
+    for (const c of node.children || []) {
+      if (c.className === "econ") return c;
+      const hit = find(c);
+      if (hit) return hit;
+    }
+    return null;
+  })(findById("openfront-assistant-tray").shadowRoot);
+  return box.children
+    .filter((c) => c.className === "econ-row")
+    .map((c) => c.children.map((x) => x.textContent).join(": "));
+}
+function runTicks(n, step = 10) {
+  for (let i = 0; i < n; i += step) {
+    tick += step;
+    refresh();
+  }
+  flushFrames(2);
+}
+const kilo = (text) => {
+  const m = /\+([\d.]+)([kM])$/.exec(text);
+  assert.ok(m, "a gain, got: " + text);
+  return Number(m[1]) * (m[2] === "M" ? 1000 : 1);
+};
+// A trade ship between two ports with a route of `len` tiles, launched now.
+function launchTrade(from, to, len) {
+  const ship = addTradeShip({ ownerID: from.ownerID, targetUnitId: to.id });
+  ship.pos = from.pos;
+  const refs = new Array(len).fill(from.pos);
+  refs[len - 1] = to.pos;
+  setPlan(ship, { startTick: tick, ticksPerStep: 1, refs });
+  bump();
+  return ship;
+}
+
+const ecoPort = addPort({ x: 60, y: 60, ownerID: 1 });
+const ecoEnemy = addPort({ x: 100, y: 60, ownerID: 2 });
 bump();
 flushFrames(2);
-ctx = overlayCtx();
-assert.equal(
-  ctx.labels().filter((t) => t.startsWith("Port L") || t.startsWith("Factory L")).length,
-  0,
-  "profit pLabels are off by default",
-);
+assert.deepEqual(goldTexts(), [], "off by default");
 
-// Alt+P turns the overlay on and shows its map key.
 key("KeyP");
 assert.equal(storageData["openfrontAssistant.profits"], "1");
 assert.equal(tray().buttons.profits.dataset.on, "1");
 assert.deepEqual(tray().keys, ["rings", "profits"]);
 flushFrames(2);
-ctx = overlayCtx();
-assert.equal(
-  ctx.labels().filter((t) => t === "Port L1 · 0/min").length,
-  2,
-  "idle ports are labelled 0/min",
-);
+assert.deepEqual(econRows(), ["Any port: measuring…", "Factories: none yet"]);
+assert.deepEqual(goldTexts(), [], "ports with nothing to act on stay blank");
 
-// A trade ship from the enemy port arrives at mine: both port owners gain 60k
-// tradeGold, so both ports show 60k per 30 s window = +120.0k/min.
-const profShipA = addTradeShip({ x: 100, y: 60, ownerID: 2, targetUnitId: profMyPort.id });
-bump(); // seen at its source port tile (eneprofMyPort)
-profShipA.pos = ref(61, 60); // just off my port
-profShipA.isActive = false;
-p2._tradeGold += 60000;
-me._tradeGold += 60000;
+// --- Losses: gold of captured ships per minute, from the second one on -----
+// A 400-tile route pays 75000 / (1 + e^-3) + 50 * 400 = 91.4k. Two of those in
+// two minutes are 91k a minute.
+const lostA = launchTrade(ecoPort, ecoEnemy, 400);
+lostA.ownerID = 4;
 bump();
 flushFrames(2);
-ctx = overlayCtx();
-let profPortLabels = ctx.labels().filter((t) => t.startsWith("Port L"));
-assert.equal(
-  profPortLabels.filter((t) => t === "Port L1 · +120.0k/min").length,
-  2,
-  "both source and destination ports are credited with the arrival payout",
-);
-
-// The rolling 30 s window rolls off: after 30 s without arrivals the rate is 0.
-tick += 301;
-refresh();
-flushFrames(2);
-ctx = overlayCtx();
-profPortLabels = ctx.labels().filter((t) => t.startsWith("Port L"));
-assert.equal(
-  profPortLabels.filter((t) => t === "Port L1 · 0/min").length,
-  2,
-  "profit rate drops back to 0/min once the payout leaves the 30 s window",
-);
-
-// A captured ship arriving pays piracy gold, not port trade: no port credit.
-const profShipB = addTradeShip({ x: 100, y: 60, ownerID: 2, targetUnitId: profMyPort.id });
-bump();
-profShipB.ownerID = 3; // captured en route
-bump();
-profShipB.pos = ref(61, 60);
-profShipB.isActive = false;
-p3._tradeGold += 50000;
+assert.deepEqual(goldTexts(), [], "a single capture is bad luck");
+const lostB = launchTrade(ecoEnemy, ecoPort, 400);
+lostB.ownerID = 4;
 bump();
 flushFrames(2);
-ctx = overlayCtx();
-profPortLabels = ctx.labels().filter((t) => t.startsWith("Port L"));
-assert.equal(
-  profPortLabels.filter((t) => t === "Port L1 · 0/min").length,
-  2,
-  "captured ships arriving do not add port trade income",
-);
+assert.deepEqual(goldTexts(), ["−91k"], "ships sailing to me count too, the enemy port stays blank");
+const lossLabel = goldLabels()[0];
+assert.equal(lossLabel.style, GOLD.lost);
+const ecoAt = worldToScreen(60.5, 60.5);
+assert.ok(Math.abs(lossLabel.x - ecoAt.x) < 1, "centred on the port");
+assert.ok(lossLabel.y > ecoAt.y + 13, "below the icon: the game writes the level above it");
 
-// --- Factories: a train spawned at a factory stops at my port ---
-const profFactory = addFactory({ x: 80, y: 80, ownerID: 1 });
-bump();
-const profTrain = addTrain({ x: 80, y: 80, ownerID: 1 });
-bump(); // registered at the factory (Factory stop pays nothing and is not visited)
-ctx = overlayCtx();
-assert.ok(ctx.labels().includes("Factory L1 · 0/min"), "factory labelled 0/min before any stops");
-assert.equal(
-  ctx.labels().filter((t) => t === "Port L1 · +20.0k/min").length,
-  0,
-  "starting at the factory station is not a paid stop",
-);
-
-profTrain.pos = ref(60, 60); // stops at my port (same owner → self relation → 10k)
+// Ships I capture myself are no loss.
+const prize = launchTrade(ecoEnemy, ecoPort, 400);
+prize.ownerID = 1;
 bump();
 flushFrames(2);
-ctx = overlayCtx();
-let pLabels = ctx.labels();
-assert.equal(
-  pLabels.filter((t) => t === "Factory L1 · +20.0k/min").length,
-  1,
-  "factory credited 10k per stop (×2 for the 30 s window = +20.0k/min)",
-);
-assert.equal(
-  pLabels.filter((t) => t === "Port L1 · +20.0k/min").length,
-  1,
-  "stopped port credited the same stop payout",
-);
-
-// Staying at the station must not count as another stop.
+assert.deepEqual(goldTexts(), ["−91k"]);
+// Taking my own ship back undoes its loss.
+lostA.ownerID = 1;
 bump();
 flushFrames(2);
-pLabels = overlayCtx().labels();
-assert.equal(pLabels.filter((t) => t === "Factory L1 · +20.0k/min").length, 1);
+assert.deepEqual(goldTexts(), [], "one capture left");
+lostA.ownerID = 4;
+bump();
+units.clear();
+units.set(ecoPort.id, ecoPort);
+units.set(ecoEnemy.id, ecoEnemy);
 
-// A foreign factory's train stopping at my port: other relation → 25k, paid to
-// the foreign factory's owner and to my port (external train trade).
-const eneprofFactory = addFactory({ x: 120, y: 120, ownerID: 2 });
-bump();
-const eneprofTrain = addTrain({ x: 120, y: 120, ownerID: 2 });
-bump();
-eneprofTrain.pos = ref(60, 60);
+// --- Ports: what one more level adds ---------------------------------------
+runTicks(1300);
+assert.deepEqual(goldTexts(), [], "losses are forgotten after two minutes");
+const routePay = { 120: 6338, 200: 13557, 400: 91443, 600: 104991 }; // the game's payouts
+function trade(rounds, len, lobbyMultiplier = 1) {
+  for (let i = 0; i < rounds; i++) {
+    const ship = launchTrade(i % 2 ? ecoPort : ecoEnemy, i % 2 ? ecoEnemy : ecoPort, len);
+    runTicks(50);
+    ship.pos = units.get(ship.targetUnitId).pos;
+    ship.isActive = false;
+    me._tradeGold += routePay[len] * lobbyMultiplier;
+    bump();
+    units.delete(ship.id);
+  }
+}
+trade(30, 200);
+const shortGain = kilo(econRows()[0]);
+assert.match(econRows()[0], /^Your port: \+\d+k$/);
+assert.deepEqual(goldTexts(), [], "the number is in the toolbar, not on the port");
+trade(60, 400);
+const longGain = kilo(econRows()[0]);
+assert.ok(longGain > shortGain * 4, `long routes make a level worth more (${longGain}k vs ${shortGain}k)`);
+
+// The lobby pays double: the figures follow the real tradeGold() total.
+trade(60, 400, 2);
+const doubled = kilo(econRows()[0]) / longGain;
+assert.ok(doubled > 1.6 && doubled < 2.1, `scaled to real income (x${doubled.toFixed(2)})`);
+
+// Captured ships don't pay, so a pirated port is worth less.
+const beforePirates = kilo(econRows()[0]);
+for (let i = 0; i < 40; i++) {
+  const ship = launchTrade(i % 2 ? ecoPort : ecoEnemy, i % 2 ? ecoEnemy : ecoPort, 400);
+  ship.ownerID = 4;
+  runTicks(50);
+  units.delete(ship.id);
+}
+const pirated = kilo(econRows()[0]) / beforePirates;
+assert.ok(pirated < 0.5, `captures lower the value of a level (x${pirated.toFixed(2)})`);
+
+// A second port that does far better gets named, and marked on the map.
+const ecoStar = addPort({ x: 60, y: 120, ownerID: 1 });
+for (let i = 0; i < 60; i++) {
+  const good = launchTrade(ecoStar, ecoEnemy, 600);
+  const poor = launchTrade(ecoPort, ecoEnemy, 120);
+  runTicks(40);
+  for (const ship of [good, poor]) {
+    ship.pos = ecoEnemy.pos;
+    ship.isActive = false;
+  }
+  me._tradeGold += routePay[600] + routePay[120];
+  bump();
+  units.delete(good.id);
+  units.delete(poor.id);
+}
+flushFrames(2);
+assert.match(econRows()[0], /^Best port: \+/);
+assert.equal(goldTexts().length, 1, "only the port that stands out is marked");
+assert.equal("Best port: " + goldTexts()[0], econRows()[0]);
+assert.equal(goldLabels()[0].style, GOLD.best);
+assert.ok(goldLabels()[0].y > worldToScreen(60.5, 120.5).y);
+
+// Once it loses ships it needs protection first: red, and no longer named.
+const starRow = econRows()[0];
+for (let i = 0; i < 2; i++) {
+  const ship = launchTrade(ecoStar, ecoEnemy, 600);
+  ship.ownerID = 4;
+  bump();
+  units.delete(ship.id);
+}
 bump();
 flushFrames(2);
-pLabels = overlayCtx().labels();
-assert.ok(pLabels.includes("Factory L1 · +50.0k/min"), "foreign train's factory credited 25k");
-assert.ok(pLabels.includes("Port L1 · +70.0k/min"), "my port credited both train stops (10k + 25k)");
-assert.equal(pLabels.filter((t) => t === "Port L1 · 0/min").length, 1, "enemy port still idle");
+assert.match(econRows()[0], /^Any port: \+/);
+assert.deepEqual(goldTexts().map((t) => t[0]), ["−"]);
+runTicks(1210); // forgotten after two minutes
+assert.match(econRows()[0], /^Best port: \+/, "was " + starRow);
 
-// Leaving the station and coming back counts as a new stop.
-eneprofTrain.pos = ref(150, 150);
-bump();
-eneprofTrain.pos = ref(60, 60);
+// Placement compares a new port with that upgrade.
+isLandAt = (x) => x < 100;
+panel.uiState.ghostStructure = "Port";
+moveToWorld(99.5, 60.5);
+assert.match(hud().verdict, /^Port here: /);
+assert.equal(hud().detail.text, "Upgrading a port adds more: " + goldTexts()[0]);
+assert.equal(hud().state, "warn");
+panel.uiState.ghostStructure = null;
+isLandAt = () => true;
+
+// --- Factories: what one more level adds, on each factory ------------------
+panel.game = { ...game };
+resetUnits(40000);
+const cityA = addCity({ x: 70, y: 20, ownerID: 1, hasTrainStation: true });
+const cityB = addCity({ x: 90, y: 20, ownerID: 1, hasTrainStation: true });
+const facGood = addFactory({ x: 40, y: 40, level: 2 });
+const facPoor = addFactory({ x: 40, y: 90 });
+const facDead = addFactory({ x: 40, y: 140 });
+addFactory({ x: 120, y: 120, ownerID: 2 });
 bump();
 flushFrames(2);
-pLabels = overlayCtx().labels();
-assert.ok(pLabels.includes("Port L1 · +120.0k/min"), "second stop adds another 25k to the port");
-assert.ok(pLabels.includes("Factory L1 · +100.0k/min"), "second stop adds another 25k to the foreign factory");
+assert.deepEqual(econRows(), ["Ports: none yet", "Best factory: measuring…"]);
+assert.deepEqual(goldTexts(), []);
+function sendTrain(factory, stops, wait = 1) {
+  const train = addTrain({ ownerID: factory.ownerID });
+  train.pos = factory.pos;
+  bump();
+  for (let i = 0; i < stops; i++) {
+    train.pos = (i % 2 ? cityB : cityA).pos;
+    for (let k = 0; k <= wait; k++) bump(); // waiting at a station is one stop
+  }
+  units.delete(train.id);
+  bump();
+}
+sendTrain(facGood, 6);
+flushFrames(2);
+assert.deepEqual(goldTexts(), [], "one train says little");
+for (let i = 0; i < 14; i++) {
+  sendTrain(facGood, 6);
+  sendTrain(facPoor, 4);
+  runTicks(60);
+}
+const facLabels = goldLabels();
+assert.equal(facLabels.length, 3, "all three of mine, not the enemy's");
+const facAt = (f) => {
+  const p = worldToScreen((f.pos % W) + 0.5, Math.floor(f.pos / W) + 0.5);
+  return facLabels.find((t) => Math.abs(t.x - p.x) < 1 && t.y > p.y && t.y < p.y + 60);
+};
+assert.equal(facAt(facGood).style, GOLD.best);
+assert.equal(econRows()[1], "Best factory: " + facAt(facGood).text);
+assert.equal(facAt(facPoor).style, GOLD.some);
+assert.ok(kilo(facAt(facGood).text) > 1.3 * kilo(facAt(facPoor).text));
+assert.equal(facAt(facDead).text, "0", "a factory that never sends a train");
+assert.equal(facAt(facDead).style, GOLD.none);
 
-// Toolbar button toggles the overlay and its legend group.
+// Trains that wait longer at each station don't earn more.
+const facBefore = kilo(facAt(facGood).text);
+for (let i = 0; i < 25; i++) {
+  sendTrain(facGood, 6, 4);
+  sendTrain(facPoor, 4, 4);
+  runTicks(30);
+}
+const facAfter = kilo(econRows()[1]);
+assert.ok(facAfter < facBefore * 1.3, `${facBefore}k, then ${facAfter}k`);
+
+// Zoomed out to the game's dots, only the factories worth it keep a number.
+CAM.scale = 1;
+bump();
+flushFrames(2);
+assert.equal(goldTexts().includes("0"), false);
+assert.ok(goldTexts().length >= 1 && goldTexts().length <= 3);
+CAM.scale = 2;
+bump();
+
+// The toolbar button turns it all off and on again.
 clickTray("profits");
 assert.equal(storageData["openfrontAssistant.profits"], "0");
 assert.equal(tray().buttons.profits.dataset.on, "0");
-assert.deepEqual(tray().keys, ["rings"], "its map key goes with it");
-ctx = overlayCtx();
-assert.equal(
-  ctx.labels().filter((t) => t.startsWith("Port L") || t.startsWith("Factory L")).length,
-  0,
-  "profit pLabels disappear when toggled off",
-);
+assert.deepEqual(tray().keys, ["rings"], "its readout goes with it");
+assert.deepEqual(goldTexts(), []);
 clickTray("profits");
 assert.equal(storageData["openfrontAssistant.profits"], "1");
 flushFrames(2);
-assert.ok(
-  overlayCtx().labels().some((t) => t.startsWith("Factory L")),
-  "pLabels return when toggled back on",
-);
+assert.equal(goldTexts().length, 3, "it kept measuring");
 key("KeyP");
 assert.equal(storageData["openfrontAssistant.profits"], "0");
+panel.game = game;
 
 console.log("All SAM coverage userscript tests passed.");

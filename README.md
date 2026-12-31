@@ -6,7 +6,7 @@ A local [Tampermonkey](https://www.tampermonkey.net/) userscript for [openfront.
 - SAM coverage, missile saturation and reload countdown for the point under your cursor — the cursor badge only appears while you are aiming a nuke or placing a building, so normal play stays clean
 - incoming-nuke check, attack odds and weakest-nearby-target markers
 - placement scoring while you position a building or aim a nuke
-- optional overlays (all off by default) for enemy SAM coverage, range rings, trade traffic, safe landing beaches, and **port / factory profitability labels**
+- optional overlays (all off by default) for enemy SAM coverage, range rings, trade traffic, safe landing beaches, and **what to upgrade next** (ports and factories)
 - one-key actions: send warships to intercept a transport, bulk-upgrade a missile silo, and a lead marker for nuking moving transports
 
 It is unofficial, runs entirely in your browser, sends no data anywhere, and only changes what *you* see (plus two actions that emit the same build/move commands as clicking the UI).
@@ -56,7 +56,7 @@ A compact panel sits on the left side of the screen while a match is running. Cl
 | Attack | **Weak targets** (`Alt+W`) | Gold markers on the weakest nearby players |
 | | **Landings** (`Alt+L`) | Safe landing zones on enemy coasts |
 | Economy | **Trade heat** (`Alt+T`) | Trade-traffic heat + rings on hostile trade ships |
-| | **Ports & factories** (`Alt+P`) | Gold/min labels above every port and factory in view (`Port L3 · +1.2M/min`), so you can see which ones actually make money |
+| | **Ports & factories** (`Alt+P`) | What one more level would add, in gold per minute: `Any port +530k` and `Best factory +221k` under the button, a number under each of your factories, and a red one under ports losing trade ships |
 | Actions | **Intercept boat** (`Alt+X`) | Sends your nearest 1–2 warships to intercept the last enemy transport you hovered over |
 | | **Upgrade silo** (`Alt+U`) | Bulk-upgrades the last own Missile Silo you hovered over by up to 50 levels, after a second click to confirm |
 
@@ -135,7 +135,7 @@ Hold **Alt** (Option on macOS) and press the letter. Hotkeys are ignored while t
 | `Alt + T` | Toggle **trade-traffic heat** (violet cells, recent enemy trade-ship traffic) and violet rings around hostile trade ships in view. Off by default. |
 | `Alt + W` | Toggle **weakest-nearby-target markers** (gold dashed rings + `#1 name · troops · distance`). Off by default. |
 | `Alt + L` | Toggle **safe landing zones**: enemy coastal cells are shaded green where no enemy SAM covers the cell and no enemy defense post is in range, red otherwise. Off by default. |
-| `Alt + P` | Toggle **port / factory profitability labels**: gold-per-minute over the last 30 s above each port and factory in view. Off by default. |
+| `Alt + P` | Toggle **ports & factories**: what the next level of your ports and factories would add, and which ports are losing trade ships. Off by default. |
 | `Alt + X` | While hovering an enemy **Transport** (it gets a cyan ring and `Alt+X intercept` label): send your nearest 1–2 warships to intercept it. A cyan marker shows where they are headed. |
 | `Alt + U` | While hovering one of your **Missile Silos**: bulk-upgrade it by up to 50 levels (as far as your gold allows, 1M gold per level). Press again to go past 50. Unlike the toolbar button, this buys without asking. |
 | Hold `Shift` | **Betray preview**: allied/teammate SAMs are counted as hostile in the badge, rings, heatmap and landing zones. (Or pin it with the toolbar's **Betray preview** button.) |
@@ -168,13 +168,19 @@ With a structure ghost active, hover a tile and read the badge:
 | SAM Launcher | `SAM: +15.4k new area` / `Newly protects 2 structures` (area outside existing friendly SAM coverage, plus your silos/ports/cities/factories it would newly protect; `SAM: no new coverage` if nothing new) | Newly covered area is shaded green inside a dashed green range circle |
 | Defense Post | `Post: +N frontier tiles defended` (your border tiles in range 30 not already covered by your other posts) | – |
 | Missile Silo | `Silo: under 2 friendly SAMs` or `Silo: no SAM cover` / `Nearest enemy ~40 tiles away` | – |
-| Port | `Port: 3 trade ships nearby` (within 60 tiles) / `2 foreign ports within 100 tiles` | – |
+| Port | `Port here: +480k/min` / `Upgrading a port adds +530k`: what a new port would earn at the cursor, next to what upgrading one you have would add. Amber if the upgrade is the better buy. `Port: nobody to trade with` if no foreign port can be reached by sea (lakes, embargoes) | – |
 | City / Factory | `City: safely inland` or `City: close to border` (closer than 20 tiles, amber) / `~12 tiles from border` | – |
 | Atom / Hydrogen Bomb | The nuke verdict above / `Blast: ~640 enemy tiles · ~120 yours` (amber if it hits more of yours) | Lead marker for transports (above) |
 | Transport | `Landing: undefended` or `Landing: defended` / `1 enemy SAM · 1 defense post` | – |
 
-**I want to see which ports and factories actually make money.**
-Turn on **Ports & factories** (`Alt+P` or the toolbar). Every port and factory in view gets a label above it such as `Port L3 · +1.2M/min` or `Factory L2 · +340k/min` — the gold it brought its owner over the last 30 seconds, shown as gold per minute. Green ≥ 150k/min, yellow any income, grey 0. Use it to decide which ports to upgrade or protect, which foreign ports are worth capturing, and which factories have real train traffic; idle ones read `0/min`.
+**I want to know what to upgrade next.**
+Turn on **Ports & factories** (`Alt+P` or the toolbar). The lines under the button say what one more level would add in gold per minute, for a port and for your best factory. Ports and factories cost the same to upgrade, so buy the bigger number.
+
+- **Factories** each show their own number: green is close to your best one, yellow is well behind, grey isn't worth it. `0` means the factory never sends a train.
+- **Ports** are nearly always worth the same, so they stay blank and the toolbar says `Any port`. When one clearly beats the others (mostly on small maps) it says `Best port`, and that port gets a green number. A port that is losing ships is never named: protect it first.
+- **Red `−640k`** under a port is the gold per minute it loses to captured trade ships. It appears from the second ship lost within two minutes. Send warships.
+
+It needs about a minute and a half of watching before the first port figure, and settles over the next few minutes. Zoomed far out, only losses, a standout port and your three best factories keep a number.
 
 **I want to land boats somewhere safe.**
 Turn on **Landings** (`Alt+L` or the toolbar): enemy coastal cells light up green where no enemy SAM reaches and no enemy defense post sits within 30 tiles, red with diagonal hatching otherwise. Use it to pick a landing beach; with a Transport ghost active the coach gives the same verdict for the hovered tile.
@@ -202,7 +208,7 @@ A label appears above it (`L1→L2 4.2s`, green = yours, yellow = allied, red = 
 | Trade traffic | `Alt+T` or toolbar **Trade heat** (off by default) | Violet cells = recent enemy trade-ship traffic; violet rings = hostile trade ships in view. |
 | Weak targets | `Alt+W` or toolbar **Weak targets** (off by default) | Dashed gold rings with `#rank name · troops · distance` labels for up to 3 players. |
 | Safe landing zones | `Alt+L` or toolbar **Landings** (off by default) | Green enemy coast cells = undefended (no enemy SAM, no enemy defense post within 30 tiles); red with diagonal hatching = defended. |
-| Port / factory profits | `Alt+P` or toolbar **Ports & factories** (off by default) | Label above each port/factory: `Port L2 · +120k/min`. Green = ≥ 150k/min, yellow = some income, grey = 0. Rolling 30 s window. |
+| Ports & factories | `Alt+P` or toolbar **Ports & factories** (off by default) | Number under the icon, your own only. Factories: `+221k` = gold/min one more level adds (green ≥ 75% of your best, yellow ≥ 25%, grey below). Ports: red `−640k` = gold/min lost to captured trade ships, green `+610k` = the one port clearly worth upgrading over the rest. |
 | SAM placement gain | automatic while placing a SAM Launcher | Green shaded cells = area the new SAM would add beyond existing friendly coverage; dashed green circle = its range. |
 | Upgrade timers | automatic | `L1→L2 4.2s` above upgrading SAMs. |
 | Action targets | cursor on the toolbar | Cyan rings on the boat and silo the action buttons will act on. |
@@ -222,8 +228,10 @@ A label appears above it (`L1→L2 4.2s`, green = yours, yellow = allied, red = 
   - **Weak target score** is `(troops + 1000) × (1 + defense posts) × (1 + distance/100)` among non-friendly players within 160 tiles of your name location, allies excluded.
   - **SAM placement gain** samples the level-1 range circle every 2 tiles and subtracts existing friendly coverage.
   - **Trade heat** is a decaying count of enemy trade ships per 16-tile cell (≈4.6 s half-life).
-  - **Port profits:** a trade ship is followed from its spawn tile (its source port) to its destination port. When it arrives, each port owner's observed `tradeGold()` increase that tick is split across that tick's arrivals and credited to both ports (mirroring how the engine pays both). Captured ships (which pay piracy gold) are not credited. Rate = payouts in the last 30 s, scaled to gold/min.
-  - **Factory profits:** a factory's trains are the ones first seen on its tile; every time an engine comes within 3 tiles of a City/Port station that it wasn't just at, the stop's `trainGold` is estimated from the engine formula (10k self / 25k team or other / 35k ally, −5k per city stop after the 9th, min 5k — before any lobby gold multiplier) and credited to the spawning factory and, for Port stops, to the port. Approximate: pass-bys, gold multipliers and trains whose source factory was already gone are not modelled exactly.
+  - **Port upgrades:** every trade ship of yours, or sailing to you, is booked when it launches for what its route will pay (the engine's formula, from the published route length) and taken off again if it is captured. The average over roughly the last 2.5 minutes, times the extra launches the engine's odds give one more level, plus the extra ships a higher level attracts, is the figure. Payouts are scaled to your real `tradeGold()`, so lobby multipliers are included. In simulated matches it was typically within about 15% of the true gain, occasionally 30% off.
+  - **Factory upgrades:** a factory's trains are the ones first seen on its tile. Each stop at a City or Port adds the engine's payout (10k self / 25k team or other / 35k ally, −5k per stop after the 9th, min 5k), scaled to your real `trainGold()` where the game reports it. The average per train times the extra trains one more level sends, minus the slowdown it causes at your other factories, is the figure.
+  - **Lost to captured ships:** what the captured ships would have paid that port, over the last 2 minutes. Ships you capture yourself, or take back, don't count.
+  - **New port income:** routes from the cursor to every port you can trade with are measured on a coarse water grid, weighed the way the engine picks destinations, and scaled to what your existing ports really earn. It ran about 10% high in simulated matches, like the upgrade figure next to it.
   - **Tally** is rebuilt from `unitStates()` ownership changes once per tick: built / captured / lost and trade-ship captures are exact owner transitions; **destroyed** is best-effort (enemy structure removed on a tile you now own, or inside the blast of one of your nukes that just disappeared); buildings already standing when the script first sees the game count once as built; an intercepted nuke still opens a 3-tick blast-credit window. Warships, transports and trains are not part of the building tally.
 
 ---
@@ -239,7 +247,9 @@ The constants are at the top of `openfront-assistant.user.js`. Edit in Tampermon
 | `REFRESH_MS` | 100 | how often the badge re-checks while the cursor is still |
 | `TOOLTIP_ONLY_WHILE_AIMING` | `true` | cursor badge only while a nuke/building ghost is active (or action feedback/alert is showing). Set `false` to always show the badge while hovering the map |
 | `HEATMAP_KEY`, `RINGS_KEY`, `TRADE_KEY`, `WEAK_KEY`, `LANDING_KEY`, `PROFITS_KEY`, `INTERCEPT_KEY`, `SILO_KEY` | H, R, T, W, L, P, X, U | physical key codes toggled with Alt |
-| `PROFIT_WINDOW_MS` / `PROFIT_HIGH_RATE` | 30000 / 150000 | profit-rate rolling window, gold/min at which labels turn green |
+| `ECON_FADE_MS` / `ECON_WARMUP_MS` | 150000 / 90000 | averaging time of the port/factory figures, watching time before the first port figure |
+| `LOSS_WINDOW_MS` / `LOSS_MIN_SHIPS` | 120000 / 2 | how long a captured ship counts, how many it takes to show a loss |
+| `PORT_STANDOUT` | 1.3 | how far a port must beat the typical one to be named `Best port` |
 | `WEAK_RADIUS` / `WEAK_COUNT` | 160 / 3 | weak-target search radius in tiles, number of targets |
 | `INTERCEPT_LEAD_TICKS` / `INTERCEPT_MAX_WARSHIPS` | 40 / 2 | intercept aim-ahead time, max warships sent |
 | `LEAD_SEARCH_RADIUS` | 90 | transport must be this close (tiles) to the cursor for a nuke-lead marker |
@@ -272,7 +282,7 @@ The constants are at the top of `openfront-assistant.user.js`. Edit in Tampermon
 - **Coordinates:** the overlay is a fixed 2D canvas under the HUD; the world→screen mapping comes from `window.__webglView.renderer.camera.worldToScreen` (only the origin and scale are needed).
 - **Intents:** `Alt+X` and `Alt+U` find the `MoveWarshipIntentEvent` / `SendUpgradeStructureIntentEvent` constructors by probing the keys of the EventBus's listener `Map`, then `eventBus.emit(new Ctor(...))` — the same events the game's own UI emits.
 - **UI:** the toolbar and tally live in a Shadow DOM panel (`#openfront-assistant-tray`) on the left, below the game's HUD layers. Tally data comes from diffing `unitStates()` each tick (structure `ownerID` / `underConstruction` / `isActive` transitions, trade-ship `ownerID` transitions and destinations, and your own nukes' disappearance for blast credit).
-- **Tests:** `node test.mjs` (Node 22+, no dependencies). It loads the userscript into a VM with a fake DOM, 2D canvas, camera, game, players, motion plans and EventBus, and exercises defaults, tooltip gating, the toolbar buttons, incoming alert, tally, port/factory profit tracking, coverage, saturation, countdowns, incoming nukes, upgrade timers, attack estimates, weak targets, every coach mode, overlays, hotkeys, intercept and mega-silo actions, Shift-betray and fullscreen handling.
+- **Tests:** `node test.mjs` (Node 22+, no dependencies). It loads the userscript into a VM with a fake DOM, 2D canvas, camera, game, players, motion plans and EventBus, and exercises defaults, tooltip gating, the toolbar buttons, incoming alert, tally, port/factory upgrade advice, coverage, saturation, countdowns, incoming nukes, upgrade timers, attack estimates, weak targets, every coach mode, overlays, hotkeys, intercept and mega-silo actions, Shift-betray and fullscreen handling.
 
 ### Files
 

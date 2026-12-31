@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         OpenFront Assistant
 // @namespace    local.openfront.assistant
-// @version      6.0.0
-// @description  OpenFront tactical helper with an in-game toolbar: SAM coverage with saturation + reload countdown, enemy SAM heatmap, enemy range rings, incoming-nuke check, attack estimator, weakest nearby targets, placement coach, trade-traffic heat, landing zones, port/factory profit labels, transport intercept & nuke-lead markers, mega-silo upgrades, and a built/captured/destroyed/lost tally.
+// @version      6.1.0
+// @description  OpenFront tactical helper with an in-game toolbar: SAM coverage with saturation + reload countdown, enemy SAM heatmap, enemy range rings, incoming-nuke check, attack estimator, weakest nearby targets, placement coach, trade-traffic heat, landing zones, port/factory upgrade advice, transport intercept & nuke-lead markers, mega-silo upgrades, and a built/captured/destroyed/lost tally.
 // @homepageURL  https://github.com/goldflag/openfront-assistant
 // @supportURL   https://github.com/goldflag/openfront-assistant/issues
 // @updateURL    https://raw.githubusercontent.com/goldflag/openfront-assistant/main/openfront-assistant.user.js
@@ -35,7 +35,7 @@
   const TRADE_KEY = "KeyT"; // trade-traffic heat + enemy trade-ship rings
   const WEAK_KEY = "KeyW"; // weakest nearby target markers
   const LANDING_KEY = "KeyL"; // safe landing-zone shading on enemy coasts
-  const PROFITS_KEY = "KeyP"; // port & factory profitability labels
+  const PROFITS_KEY = "KeyP"; // port & factory upgrade advice
   const INTERCEPT_KEY = "KeyX"; // send nearest warships to intercept hovered enemy transport
   const SILO_KEY = "KeyU"; // bulk-upgrade hovered missile silo (+ up to 50 levels)
 
@@ -72,6 +72,10 @@
     cyanSoft: "rgba(90, 200, 255, 0.7)",
     cyanFill: "rgba(90, 200, 255, 0.1)",
     labelOutline: "rgba(0, 0, 0, 0.75)",
+    goldBest: "#6ee787",
+    goldSome: "#ffd866",
+    goldNone: "#c3cad2",
+    goldLost: "#ff9c94",
   };
 
   const NUKE_TYPES = new Set([
@@ -419,9 +423,13 @@
     .sw.ship { border-color: #d3aaff; }
     .sw.safe { background: #56d364; }
     .sw.risky { background: repeating-linear-gradient(135deg, #ff8080 0 1.5px, #6d2f35 1.5px 3.2px); }
-    .sw.p1 { background: #56d364; }
-    .sw.p2 { background: #e3c55d; }
-    .sw.p3 { background: #8b949e; }
+
+    .econ { padding: 2px 7px 3px; color: #9aa4b2; font-size: 10px; font-weight: 500; }
+    .econ[hidden] { display: none; }
+    .econ-row { display: flex; justify-content: space-between; gap: 6px; color: #e6edf3; font-size: 11px; font-weight: 600; line-height: 16px; }
+    .econ .gain { color: #9aa4b2; }
+    .econ .gain[data-known="1"] { color: #6ee787; font-weight: 700; }
+    .econ .loss { color: #ff9c94; font-weight: 700; }
 
     /* Actions do something in the game, so they don't look like toggles. */
     .btn.act { margin-top: 2px; padding: 2px 6px; border-color: rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.07); }
@@ -612,11 +620,38 @@
     ["safe", "undefended"],
     ["risky", "defended"],
   ]);
-  const keyProfits = addKey(btnProfits, "profits", [
-    ["p1", "150k+/min"],
-    ["p2", "some"],
-    ["p3", "none"],
-  ]);
+
+  // Ports & factories has an answer instead of a key: what to upgrade next.
+  function makeEconRow() {
+    const row = document.createElement("div");
+    row.className = "econ-row";
+    const name = makeSpan("", "");
+    const value = makeSpan("gain", "");
+    row.appendChild(name);
+    row.appendChild(value);
+    return { row: row, name: name, value: value };
+  }
+  function setEconRow(ui, name, value) {
+    if (ui.name.textContent !== name) ui.name.textContent = name;
+    if (ui.value.textContent === value) return;
+    ui.value.textContent = value;
+    ui.value.dataset.known = value.charAt(0) === "+" ? "1" : "0";
+  }
+  const econBox = document.createElement("div");
+  econBox.className = "econ";
+  econBox.dataset.key = "profits";
+  econBox.hidden = true;
+  econBox.title =
+    "Ports and factories cost the same to upgrade, so the bigger number is the better buy";
+  const econPort = makeEconRow();
+  const econFactory = makeEconRow();
+  const econKey = document.createElement("div");
+  econKey.appendChild(makeSpan("loss", "−"));
+  econKey.appendChild(makeSpan("", " lost to captured ships"));
+  econBox.appendChild(makeSpan("", "Next level adds, gold per minute"));
+  econBox.appendChild(econPort.row);
+  econBox.appendChild(econFactory.row);
+  econBox.appendChild(econKey);
 
   // Every toggle with its state, for the buttons and the collapsed count.
   const TOGGLES = [
@@ -626,7 +661,7 @@
     { btn: btnWeak, key: null, on: () => weakMarkersOn },
     { btn: btnLanding, key: keyLanding, on: () => landingOn },
     { btn: btnTrade, key: keyTrade, on: () => tradeHeatOn },
-    { btn: btnProfits, key: keyProfits, on: () => profitsOn },
+    { btn: btnProfits, key: econBox, on: () => profitsOn },
   ];
 
   // Tally block: buildings built / captured / destroyed / lost + trade ships.
@@ -681,7 +716,7 @@
   }
   addGroup("Enemy SAMs", [btnRings, btnHeat, btnBetray]);
   addGroup("Attack", [btnWeak, btnLanding]);
-  addGroup("Economy", [btnTrade, btnProfits]);
+  addGroup("Economy", [btnTrade, btnProfits, econBox]);
   addGroup("Actions", [actIntercept.btn, actSilo.btn]);
   trayBody.appendChild(trayTally);
   tray.appendChild(trayHead);
@@ -1974,84 +2009,107 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Economy: port & factory profitability, measured from client-visible flows.
+  // Economy: what the next level of your ports and factories would add, and
+  // which ports are losing trade ships.
   //
-  // Ports earn trade gold when a trade ship arrives at its destination: the
-  // engine pays tradeShipGold to BOTH the source port's owner and the
-  // destination port's owner (both land in PlayerView.tradeGold()). We watch
-  // each trade ship from spawn (its source port tile) to arrival and split each
-  // player's observed tradeGold() delta across that tick's arrivals. Captured
-  // ships pay piracy gold instead and are not credited to ports.
+  // What a structure earns mostly repeats its level, which the map already
+  // shows, so the overlay answers "where do I spend next?" instead:
   //
-  // Factories earn train gold: a factory's station spawns trains, and every
-  // stop at a City/Port station pays trainGold(relation, stopsVisited) to the
-  // train owner and to the station's owner. We mirror that formula (the
-  // EngineConfig constants, without any lobby gold multiplier) and attribute
-  // the payout to the factory that spawned the train and to the port it
-  // stopped at.
+  //  - Ports: a trade ship pays its source and its destination port the same
+  //    amount, set by the length of its route. We follow every ship and average
+  //    what your ports' ships really brought in; the engine's launch odds then
+  //    say how many more ships one more level sends out. Ships that come to you
+  //    scale with your port's level.
+  //  - Factories: every City/Port stop pays the train's owner. We average the
+  //    gold per finished train of each factory and scale it the same way.
+  //  - Losses: a captured ship pays neither of its ports, so its payout is
+  //    booked as lost at whichever of the two is yours.
   //
-  // Each structure keeps a rolling 30 s window of payouts; the overlay label
-  // shows that window as gold/min.
+  // Payouts are worked out from the engine's formulas and scaled to your real
+  // tradeGold() / trainGold() totals, which absorbs lobby gold multipliers and
+  // rebalances. Averages fade over ECON_FADE_MS, long enough to ride out the
+  // luck of single ships.
   // ---------------------------------------------------------------------------
-  const PROFIT_WINDOW_MS = 30000;
-  const PROFIT_HIGH_RATE = 150000; // gold/min at which the label turns green
+  const ECON_FADE_MS = 150000; // averaging time of the income figures
+  const ECON_WARMUP_MS = 90000; // watch this long before showing a figure
+  const ECON_GAP_TICKS = 50; // missed more than this (hidden tab): start over
+  const LOSS_WINDOW_MS = 120000; // captured ships count as current this long
+  const LOSS_MIN_SHIPS = 2; // one capture is bad luck, two are a pirate
+  const PORT_STANDOUT = 1.3; // name a port that beats the typical one by this
+
   const economy = {
     game: null,
-    ports: new Map(), // port id -> { id, x, y, ownerID, level, income, total }
-    factories: new Map(),
-    ships: new Map(), // trade ship id -> { srcPortId, dstPortId, origOwnerID, ownerID, x, y, captured }
-    trains: new Map(), // engine id -> { factoryId, ownerID, lastStationId, stopsVisited }
-    tradeGold: new Map(), // player smallID -> last observed tradeGold()
     lastTick: -1,
+    ports: new Map(), // your ports: id -> entry (see newPort)
+    factories: new Map(), // your factories: id -> entry (see newFactory)
+    ships: new Map(), // trade ship id -> { src, dst, orig, owner, len, endTick, dstX, dstY, captured, booked, seen }
+    trains: new Map(), // engine id -> { factory, ownerID, lastStationId, stops, gold }
+    trade: { last: null, est: 0, real: 0 }, // your tradeGold(): estimated vs real
+    train: { last: null, est: 0, real: 0 },
+    shipCount: 0,
+    trainCount: 0,
+    visitShare: 0, // part of other players' port choices that is already yours
+    bestPortId: null,
   };
 
   function resetEconomy(game) {
     economy.game = game;
+    economy.lastTick = -1;
     economy.ports.clear();
     economy.factories.clear();
     economy.ships.clear();
     economy.trains.clear();
-    economy.tradeGold.clear();
-    economy.lastTick = -1;
+    economy.trade = { last: null, est: 0, real: 0 };
+    economy.train = { last: null, est: 0, real: 0 };
+    economy.bestPortId = null;
   }
 
-  function addProfitIncome(entry, gold, tickNow, windowTicks) {
-    if (!entry || !(gold > 0)) return;
-    const cutoff = tickNow - windowTicks;
-    while (entry.income.length > 0 && entry.income[0].tick <= cutoff) {
-      entry.income.shift();
-    }
-    entry.income.push({ tick: tickNow, gold: gold });
-    entry.total += gold;
+  // --- Engine formulas (EngineConfig) ---
+  function sigmoid(x, rate, mid) {
+    return 1 / (1 + Math.exp(-rate * (x - mid)));
   }
 
-  function profitRatePerMin(entry, tickNow, msPerTickVal) {
-    const windowTicks = Math.max(1, Math.round(PROFIT_WINDOW_MS / msPerTickVal));
-    const cutoff = tickNow - windowTicks;
-    while (entry.income.length > 0 && entry.income[0].tick <= cutoff) {
-      entry.income.shift();
-    }
-    let sum = 0;
-    for (let i = 0; i < entry.income.length; i++) sum += entry.income[i].gold;
-    return (sum * 60000) / PROFIT_WINDOW_MS;
+  // Gold a trade ship pays each of its two ports: next to nothing on routes
+  // well under 300 tiles, then a steep climb.
+  function tradeShipPay(dist) {
+    return 75000 / (1 + Math.exp(-0.03 * (dist - 300))) + 50 * dist;
   }
 
-  function fmtProfitRate(rate) {
-    if (!(rate > 0)) return "0/min";
-    return "+" + fmtAmount(rate) + "/min";
-  }
-
-  function profitColor(rate) {
-    if (!(rate > 0)) return "#8b949e";
-    if (rate >= PROFIT_HIGH_RATE) return "#56d364";
-    return "#e3c55d";
-  }
-
-  // Mirrors EngineConfig.trainGold without the lobby gold multiplier.
+  // Gold for one train stop, without the lobby gold multiplier.
   function trainGoldEstimate(relation, stopsVisited) {
     const cities = Math.max(0, stopsVisited - 9);
     const base = relation === "ally" ? 35000 : relation === "self" ? 10000 : 25000;
     return Math.max(5000, base - cities * 5000);
+  }
+
+  // A player's first few levels spawn faster.
+  function smallEconomyBoost(levels) {
+    if (levels <= 0) return 1;
+    return 1 + (0.5 * Math.min(1, Math.max(0, (6 - levels) / 5))) / levels;
+  }
+
+  // Trade ships one port launches per tick. Each level rolls once per 10 ticks,
+  // with odds that grow with every miss, and one check launches one ship at
+  // most, so stacking levels on a single port slowly pays less.
+  function launchesPerTick(level, ownLevels, shipsAtSea) {
+    const saturation = Math.max(
+      1 - sigmoid(shipsAtSea, Math.LN2 / 50, 330),
+      0.25 * (1 - sigmoid(shipsAtSea, Math.LN2 / 100, 800)),
+    );
+    const boost = smallEconomyBoost(ownLevels);
+    const rolls = Math.sqrt((Math.PI / 2) * (100 / (boost * boost * saturation)));
+    return 1 / (10 * (rolls / level + 0.5));
+  }
+
+  // Trains one factory sends per tick; every level you own slows all of them.
+  function trainsPerTick(level, ownLevels, trainUnits) {
+    const saturation = Math.max(
+      1 - sigmoid(trainUnits, Math.LN2 / 100, 560),
+      0.25 * (1 - sigmoid(trainUnits, Math.LN2 / 150, 900)),
+    );
+    const rate =
+      ((ownLevels + 20) * 165) / 21 / (saturation * smallEconomyBoost(ownLevels));
+    return 1 / (Math.max(1, rate) / level + 10);
   }
 
   function trainRelation(a, b) {
@@ -2066,216 +2124,219 @@
     return "other";
   }
 
-  function updateEconomy(game, cache, intel) {
-    if (economy.game !== game) resetEconomy(game);
-    if (!cache.me) return;
-    const tickNow = cache.tick;
-    if (tickNow === economy.lastTick) return;
-    economy.lastTick = tickNow;
-    const width = intel.width;
-    const windowTicks = Math.max(1, Math.round(PROFIT_WINDOW_MS / cache.msPerTick));
+  // --- Tracking ---
+  // since: first tick we watched it. Ships are booked when they launch, for what
+  // their route will pay, and taken off again if they never arrive: waiting for
+  // arrivals would count the short, badly paid routes first.
+  function newPort(u, since) {
+    return {
+      id: u.id,
+      x: u.x,
+      y: u.y,
+      level: u.level,
+      since: since,
+      levelTicks: 0, // levels x ticks watched
+      expected: 0, // ships the launch odds predict
+      sent: 0, // ships it launched
+      out: 0, // gold those bring in
+      in: 0, // gold from ships sent to it
+      losses: [], // { tick, gold, shipId }
+    };
+  }
 
-    // 1. Keep the port/factory registries in sync with what exists now.
-    function syncEntries(map, list) {
-      const seen = new Set();
-      for (let i = 0; i < list.length; i++) {
-        const u = list[i];
-        let e = map.get(u.id);
-        if (!e) {
-          e = {
-            id: u.id,
-            x: u.x,
-            y: u.y,
-            ownerID: u.ownerID,
-            level: 1,
-            income: [],
-            total: 0,
-          };
-          map.set(u.id, e);
-        }
-        e.x = u.x;
-        e.y = u.y;
-        e.ownerID = u.ownerID;
-        e.level = u.level > 0 ? u.level : 1;
-        seen.add(u.id);
-      }
-      for (const id of Array.from(map.keys())) {
-        if (!seen.has(id)) map.delete(id);
+  function newFactory(u, since) {
+    return {
+      id: u.id,
+      x: u.x,
+      y: u.y,
+      level: u.level,
+      since: since,
+      expected: 0,
+      sent: 0,
+      done: 0,
+      gold: 0,
+      seen: 0, // finished trains, never faded
+      idle: 0, // trains the odds predicted since the last one left
+    };
+  }
+
+  function syncOwned(map, list, myId, make, since) {
+    const seen = new Set();
+    for (let i = 0; i < list.length; i++) {
+      const u = list[i];
+      if (u.ownerID !== myId) continue;
+      seen.add(u.id);
+      const e = map.get(u.id);
+      if (e) e.level = u.level;
+      else map.set(u.id, make(u, since));
+    }
+    for (const id of Array.from(map.keys())) if (!seen.has(id)) map.delete(id);
+  }
+
+  function sumLevels(map) {
+    let n = 0;
+    for (const e of map.values()) n += e.level;
+    return n;
+  }
+
+  // Closest entry within `reach` tiles (square distance) of a tile.
+  function entryAt(map, x, y, reach) {
+    let best = null;
+    let bestD = reach + 1;
+    for (const e of map.values()) {
+      const d = Math.max(Math.abs(e.x - x), Math.abs(e.y - y));
+      if (d < bestD) {
+        bestD = d;
+        best = e;
       }
     }
-    syncEntries(economy.ports, intel.ports);
-    syncEntries(economy.factories, intel.factories);
+    return best;
+  }
 
-    const states = game.unitStates();
-    if (!states || typeof states.values !== "function") return;
+  // What this player earned since the last look, or 0.
+  function goldDelta(flow, player, getter) {
+    let cur = NaN;
+    try {
+      cur = typeof player[getter] === "function" ? Number(player[getter]()) : NaN;
+    } catch (_) {
+      cur = NaN;
+    }
+    if (!Number.isFinite(cur)) return 0;
+    const d = flow.last === null ? 0 : cur - flow.last;
+    flow.last = cur;
+    return d > 0 ? d : 0;
+  }
 
-    // 2. Trade ships: remember source port at spawn, capture, and destination;
-    //    arrivals are attributed in step 3 from tradeGold() deltas.
-    const arrivals = [];
-    const activeShips = new Set();
-    const handledInactiveShips = new Set();
+  // Real gold per estimated gold; leans on 1 until a few payouts are in.
+  function goldScale(flow) {
+    return (flow.real + 50000) / (flow.est + 50000);
+  }
+
+  // fresh: we also saw the previous ticks, so an unknown ship just launched.
+  function trackShips(game, states, width, cache, fresh) {
+    const tickNow = cache.tick;
+    const myId = cache.myId;
+    const plans = getPlans(game);
+    let active = 0;
+
+    // The ship won't pay after all.
+    function unbook(s) {
+      if (s.booked < 0) return;
+      const pay =
+        tradeShipPay(s.len) * Math.exp(((s.booked - tickNow) * cache.msPerTick) / ECON_FADE_MS);
+      const src = economy.ports.get(s.src);
+      const dst = economy.ports.get(s.dst);
+      if (src) src.out = Math.max(0, src.out - pay);
+      if (dst) dst.in = Math.max(0, dst.in - pay);
+      s.booked = -1;
+    }
+    function finish(s, arrived) {
+      if (s.captured) return;
+      if (!arrived) unbook(s);
+      else if (economy.ports.has(s.src) || economy.ports.has(s.dst)) {
+        economy.trade.est += tradeShipPay(s.len);
+      }
+    }
+
     for (const u of states.values()) {
       if (!u || u.unitType !== "Trade Ship") continue;
-      if (!u.isActive) {
-        const s = economy.ships.get(u.id);
-        if (!s) continue;
-        handledInactiveShips.add(u.id);
-        economy.ships.delete(u.id);
-        if (s.captured) continue; // captured ships pay piracy gold, not port trade
-        const dst = s.dstPortId != null ? economy.ports.get(s.dstPortId) : null;
-        if (!dst) continue;
-        const x = u.pos % width;
-        const y = Math.floor(u.pos / width);
-        if (Math.hypot(dst.x + 0.5 - x, dst.y + 0.5 - y) > 3) continue;
-        const src = s.srcPortId != null ? economy.ports.get(s.srcPortId) : null;
-        arrivals.push({ src: src, dst: dst });
-        continue;
-      }
-      activeShips.add(u.id);
       const x = u.pos % width;
       const y = Math.floor(u.pos / width);
       let s = economy.ships.get(u.id);
+      if (!u.isActive) {
+        if (!s) continue;
+        economy.ships.delete(u.id);
+        finish(s, Math.hypot(s.dstX - x, s.dstY - y) <= 3);
+        continue;
+      }
+      active++;
       if (!s) {
-        // New ship: it was built on its source port tile.
-        let srcPortId = null;
-        for (const p of economy.ports.values()) {
-          if (p.x === x && p.y === y) {
-            srcPortId = p.id;
-            break;
+        const plan = plans ? plans.get(u.id) : null;
+        const steps = plan && plan.path ? plan.path.length : 0;
+        const end = steps > 0 ? plan.path[steps - 1] : null;
+        const start = steps > 0 ? plan.path[0] : u.pos;
+        const src =
+          u.ownerID === myId
+            ? entryAt(economy.ports, start % width, Math.floor(start / width), 3)
+            : null;
+        const dst = economy.ports.get(u.targetUnitId);
+        const target = dst ? null : states.get(u.targetUnitId);
+        const goal = end !== null ? end : target ? target.pos : null;
+        s = {
+          src: src ? src.id : null,
+          dst: u.targetUnitId != null ? u.targetUnitId : null,
+          orig: u.ownerID,
+          owner: u.ownerID,
+          len: steps,
+          endTick: steps > 0 ? plan.startTick + (steps - 1) * (plan.ticksPerStep || 1) : 0,
+          dstX: dst ? dst.x : goal !== null ? goal % width : x,
+          dstY: dst ? dst.y : goal !== null ? Math.floor(goal / width) : y,
+          captured: false,
+          booked: -1, // tick its pay was booked at your ports
+          seen: 0,
+        };
+        // No route published: ships move in 4 directions, plus some detour.
+        if (steps === 0) s.len = 1.15 * (Math.abs(s.dstX - x) + Math.abs(s.dstY - y));
+        if (fresh && (src || dst)) {
+          s.booked = tickNow;
+          if (src) {
+            src.sent++;
+            src.out += tradeShipPay(s.len);
           }
+          if (dst) dst.in += tradeShipPay(s.len);
         }
-        if (srcPortId === null) {
-          let best = 3;
-          for (const p of economy.ports.values()) {
-            if (p.ownerID !== u.ownerID) continue;
-            const d = Math.max(Math.abs(p.x - x), Math.abs(p.y - y));
-            if (d < best) {
-              best = d;
-              srcPortId = p.id;
+        economy.ships.set(u.id, s);
+      } else if (u.ownerID !== s.owner) {
+        s.owner = u.ownerID;
+        if (!s.captured) {
+          s.captured = true;
+          unbook(s);
+          if (u.ownerID !== myId) {
+            const loss = { tick: tickNow, gold: tradeShipPay(s.len), shipId: u.id };
+            const ids = [s.src, s.dst];
+            for (let i = 0; i < 2; i++) {
+              const p = economy.ports.get(ids[i]);
+              if (p) p.losses.push(loss);
             }
           }
+        } else if (u.ownerID === s.orig) {
+          // Taken back: its owner still gets the payout, the other port doesn't.
+          const p = economy.ports.get(s.src);
+          if (p) p.losses = p.losses.filter((l) => l.shipId !== u.id);
         }
-        economy.ships.set(u.id, {
-          srcPortId: srcPortId,
-          dstPortId: u.targetUnitId != null ? u.targetUnitId : null,
-          origOwnerID: u.ownerID,
-          ownerID: u.ownerID,
-          x: x,
-          y: y,
-          captured: false,
-        });
-      } else {
-        if (u.targetUnitId != null && u.targetUnitId !== s.dstPortId) {
-          s.dstPortId = u.targetUnitId;
-        }
-        if (u.ownerID !== s.ownerID) {
-          s.ownerID = u.ownerID;
-          s.captured = true;
-        }
-        s.x = x;
-        s.y = y;
       }
+      s.seen = tickNow;
     }
-    for (const id of Array.from(economy.ships.keys())) {
-      if (!activeShips.has(id) && !handledInactiveShips.has(id)) {
-        economy.ships.delete(id); // vanished from the snapshot entirely
-      }
+    // Gone without us catching its last tick: it arrived if it was due.
+    for (const [id, s] of Array.from(economy.ships)) {
+      if (s.seen === tickNow) continue;
+      economy.ships.delete(id);
+      finish(s, s.endTick > 0 && tickNow >= s.endTick - 1);
     }
+    economy.shipCount = active;
+  }
 
-    // 3. tradeGold() deltas → arrival payouts.
-    let players = [];
-    try {
-      players = typeof game.players === "function" ? game.players() || [] : [];
-    } catch (_) {
-      players = [];
-    }
-    const tradeDelta = new Map();
-    for (let i = 0; i < players.length; i++) {
-      const p = players[i];
-      try {
-        if (!p || typeof p.smallID !== "function") continue;
-        const sid = p.smallID();
-        const cur =
-          Number(typeof p.tradeGold === "function" ? p.tradeGold() : 0) || 0;
-        const prev = economy.tradeGold.has(sid) ? economy.tradeGold.get(sid) : cur;
-        economy.tradeGold.set(sid, cur);
-        const d = cur - prev;
-        if (d > 0) tradeDelta.set(sid, d);
-      } catch (_) {
-        /* skip */
-      }
-    }
-    if (arrivals.length > 0) {
-      // Split each player's tradeGold delta across the arrivals that touched it.
-      const involve = new Map();
-      for (let i = 0; i < arrivals.length; i++) {
-        const ids = new Set();
-        if (arrivals[i].src) ids.add(arrivals[i].src.ownerID);
-        if (arrivals[i].dst) ids.add(arrivals[i].dst.ownerID);
-        for (const sid of ids) involve.set(sid, (involve.get(sid) || 0) + 1);
-      }
-      for (let i = 0; i < arrivals.length; i++) {
-        const a = arrivals[i];
-        const ids = new Set();
-        if (a.src) ids.add(a.src.ownerID);
-        if (a.dst) ids.add(a.dst.ownerID);
-        let g = 0;
-        let n = 0;
-        for (const sid of ids) {
-          const d = tradeDelta.get(sid) || 0;
-          const c = involve.get(sid) || 1;
-          if (d > 0) {
-            g += d / c;
-            n++;
-          }
-        }
-        if (n > 0) g /= n;
-        addProfitIncome(a.src, g, tickNow, windowTicks);
-        if (a.dst && a.dst !== a.src) {
-          addProfitIncome(a.dst, g, tickNow, windowTicks);
-        }
-      }
-    }
-
-    // 4. Trains: a stop is an engine within 3 tiles of a City/Port/Factory
-    //    station. City/Port stops pay train gold to the spawning factory and
-    //    to the station.
-    const activeTrains = new Set();
+  function trackTrains(game, states, intel, width, tickNow, myId) {
+    let count = 0;
     for (const u of states.values()) {
       if (!u || u.unitType !== "Train" || !u.isActive) continue;
+      count++;
       if (u.trainType !== 0) continue; // Engine only (1 = tail engine, 2 = car)
-      activeTrains.add(u.id);
       const x = u.pos % width;
       const y = Math.floor(u.pos / width);
+      const mine = u.ownerID === myId;
 
       let t = economy.trains.get(u.id);
       if (!t) {
-        let factoryId = null;
-        for (const f of economy.factories.values()) {
-          if (f.ownerID === u.ownerID && f.x === x && f.y === y) {
-            factoryId = f.id;
-            break;
-          }
+        const f = mine ? entryAt(economy.factories, x, y, 3) : null;
+        if (f) {
+          f.sent++;
+          f.idle = 0;
         }
-        if (factoryId === null) {
-          let best = 4;
-          for (const f of economy.factories.values()) {
-            if (f.ownerID !== u.ownerID) continue;
-            const d = Math.max(Math.abs(f.x - x), Math.abs(f.y - y));
-            if (d < best) {
-              best = d;
-              factoryId = f.id;
-            }
-          }
-        }
-        t = {
-          factoryId: factoryId,
-          ownerID: u.ownerID,
-          lastStationId: null,
-          stopsVisited: 0,
-        };
+        t = { factory: f ? f.id : null, lastStationId: null, stops: 0, gold: 0, seen: 0 };
         economy.trains.set(u.id, t);
       }
+      t.seen = tickNow;
 
       let station = null;
       for (let i = 0; i < intel.stations.length; i++) {
@@ -2292,41 +2353,523 @@
       if (station.id === t.lastStationId) continue;
       t.lastStationId = station.id;
       if (station.type !== "City" && station.type !== "Port") continue;
-
-      let trainOwner = null;
-      let stationOwner = null;
+      let relation = "other";
       try {
-        trainOwner = game.playerBySmallID(u.ownerID);
-        stationOwner = game.playerBySmallID(station.ownerID);
+        relation = trainRelation(
+          game.playerBySmallID(u.ownerID),
+          game.playerBySmallID(station.ownerID),
+        );
       } catch (_) {
-        trainOwner = null;
+        relation = "other";
       }
-      if (
-        !trainOwner ||
-        typeof trainOwner.isPlayer !== "function" ||
-        !trainOwner.isPlayer() ||
-        !stationOwner ||
-        typeof stationOwner.isPlayer !== "function" ||
-        !stationOwner.isPlayer()
-      ) {
-        continue;
+      const gold = trainGoldEstimate(relation, t.stops);
+      t.stops++;
+      t.gold += gold;
+      if (mine || station.ownerID === myId) economy.train.est += gold;
+    }
+    for (const [id, t] of Array.from(economy.trains)) {
+      if (t.seen === tickNow) continue;
+      economy.trains.delete(id);
+      const f = economy.factories.get(t.factory);
+      if (!f) continue;
+      f.done++;
+      f.seen++;
+      f.gold += t.gold;
+    }
+    economy.trainCount = count;
+  }
+
+  function updateEconomy(game, cache, intel) {
+    if (economy.game !== game) resetEconomy(game);
+    if (!cache.me) return;
+    const tickNow = cache.tick;
+    if (tickNow === economy.lastTick) return;
+    const states = game.unitStates();
+    if (!states || typeof states.values !== "function") return;
+
+    const first = economy.lastTick < 0;
+    let dt = first ? 0 : tickNow - economy.lastTick;
+    if (dt < 0 || dt > ECON_GAP_TICKS) {
+      // Ships and trains came and went unseen: keep the averages, drop the rest.
+      economy.ships.clear();
+      economy.trains.clear();
+      economy.trade.last = null;
+      economy.train.last = null;
+      dt = 0;
+    }
+    economy.lastTick = tickNow;
+
+    syncOwned(economy.ports, intel.ports, cache.myId, newPort, tickNow);
+    syncOwned(economy.factories, intel.factories, cache.myId, newFactory, tickNow);
+
+    // Other players' ships pick among all ports that aren't their own.
+    const owners = new Set();
+    let mine = 0;
+    let theirs = 0;
+    for (let i = 0; i < intel.ports.length; i++) {
+      const p = intel.ports[i];
+      if (p.ownerID === cache.myId) {
+        mine += p.level;
+      } else {
+        theirs += p.level;
+        owners.add(p.ownerID);
       }
-      const g = trainGoldEstimate(
-        trainRelation(trainOwner, stationOwner),
-        t.stopsVisited,
+    }
+    economy.visitShare =
+      mine > 0 ? mine / (mine + theirs * (1 - 1 / Math.max(1, owners.size))) : 0;
+
+    // Fade every running sum, then add this step's exposure.
+    const fade = Math.exp((-dt * cache.msPerTick) / ECON_FADE_MS);
+    const portLevels = sumLevels(economy.ports);
+    const lossCutoff = tickNow - LOSS_WINDOW_MS / cache.msPerTick;
+    for (const p of economy.ports.values()) {
+      p.levelTicks *= fade;
+      p.expected *= fade;
+      p.sent *= fade;
+      p.out *= fade;
+      p.in *= fade;
+      if (tickNow > p.since) {
+        p.levelTicks += p.level * dt;
+        p.expected += launchesPerTick(p.level, portLevels, economy.shipCount) * dt;
+      }
+      while (p.losses.length > 0 && p.losses[0].tick <= lossCutoff) p.losses.shift();
+    }
+    const factoryLevels = sumLevels(economy.factories);
+    for (const f of economy.factories.values()) {
+      const trains = trainsPerTick(f.level, factoryLevels, economy.trainCount) * dt;
+      f.expected = f.expected * fade + trains;
+      f.sent *= fade;
+      f.done *= fade;
+      f.gold *= fade;
+      f.idle += trains;
+    }
+    economy.trade.est *= fade;
+    economy.trade.real = economy.trade.real * fade + goldDelta(economy.trade, cache.me, "tradeGold");
+    economy.train.est *= fade;
+    economy.train.real = economy.train.real * fade + goldDelta(economy.train, cache.me, "trainGold");
+
+    trackShips(game, states, intel.width, cache, dt > 0);
+    trackTrains(game, states, intel, intel.width, tickNow, cache.myId);
+    if (economy.trade.last === null) economy.trade.real = economy.trade.est;
+    if (economy.train.last === null) economy.train.real = economy.train.est;
+  }
+
+  // --- What to show ---
+  // Gold per minute lost at a port to captured ships, 0 below two of them.
+  function portLoss(p) {
+    if (p.losses.length < LOSS_MIN_SHIPS) return 0;
+    let sum = 0;
+    for (let i = 0; i < p.losses.length; i++) sum += p.losses[i].gold;
+    return (sum * goldScale(economy.trade) * 60000) / LOSS_WINDOW_MS;
+  }
+
+  // Gold/min one more level adds at each of your ports. null while measuring.
+  function portGains(cache) {
+    const ports = Array.from(economy.ports.values());
+    if (ports.length === 0) return null;
+    const warm = ECON_WARMUP_MS / cache.msPerTick;
+    const levels = sumLevels(economy.ports);
+    const sea = economy.shipCount;
+    let out = 0;
+    let inn = 0;
+    let levelTicks = 0;
+    let sent = 0;
+    let expected = 0;
+    let age = 0;
+    for (const p of ports) {
+      out += p.out;
+      inn += p.in;
+      levelTicks += p.levelTicks;
+      sent += p.sent;
+      expected += p.expected;
+      age = Math.max(age, cache.tick - p.since);
+    }
+    if (age < warm || !(levelTicks > 0)) return null;
+
+    // Single ports lean on the average of all of them until they have a few
+    // ships of their own to show.
+    const outPay = sent > 0 ? out / sent : 0;
+    const inPay = inn / levelTicks;
+    const odds = (sent + 10) / (expected + 10); // launches seen vs. predicted
+    const perMin = (goldScale(economy.trade) * 60000) / cache.msPerTick;
+    const pay = ports.map((p) => (p.out + outPay * 8) / (p.sent + 8));
+    let spill = 0; // the start-up boost fades a little with every level
+    const drag = ports.map((p, i) => {
+      const d =
+        pay[i] *
+        (launchesPerTick(p.level, levels + 1, sea) - launchesPerTick(p.level, levels, sea));
+      spill += d;
+      return d;
+    });
+    const list = ports.map((p, i) => {
+      const own =
+        pay[i] *
+        (launchesPerTick(p.level + 1, levels + 1, sea) - launchesPerTick(p.level, levels, sea));
+      // A new level also draws some visitors away from your own other levels.
+      const visits =
+        ((p.in + inPay * 900) / (p.levelTicks + 900)) * (1 - economy.visitShare);
+      return {
+        entry: p,
+        gain: Math.max(
+          0,
+          (((p.sent + odds * 10) / (p.expected + 10)) * own + odds * (spill - drag[i]) + visits) *
+            perMin,
+        ),
+      };
+    });
+
+    const sorted = list.map((g) => g.gain).sort((a, b) => a - b);
+    const typical = sorted[Math.floor((sorted.length - 1) / 2)];
+    // Name one port only when it clearly beats the rest, and stick with it
+    // unless another one pulls ahead.
+    let best = null;
+    for (const g of list) {
+      if (cache.tick - g.entry.since < warm * 2) continue;
+      if (portLoss(g.entry) > 0) continue; // protect it before growing it
+      const edge = g.entry.id === economy.bestPortId ? 1.1 : 1;
+      if (!best || g.gain * edge > best.gain * best.edge) {
+        best = { entry: g.entry, gain: g.gain, edge: edge };
+      }
+    }
+    if (best && (list.length < 2 || best.gain * best.edge < typical * PORT_STANDOUT)) {
+      best = null;
+    }
+    economy.bestPortId = best ? best.entry.id : null;
+    // drag: what one more port level costs the ports you already have.
+    return { typical: typical, best: best, drag: odds * spill * perMin };
+  }
+
+  // Gold/min one more level adds at each of your factories. Factories still
+  // being measured are left out; one that never sends a train reads 0.
+  function factoryGains(cache) {
+    const levels = sumLevels(economy.factories);
+    const units = economy.trainCount;
+    const known = [];
+    let sent = 0;
+    let expected = 0;
+    for (const f of economy.factories.values()) {
+      const dead = f.idle >= 5; // no city or port on its rails
+      if (f.seen < 2 && !dead) continue;
+      if (!dead) {
+        sent += f.sent;
+        expected += f.expected;
+      }
+      known.push({ entry: f, pay: dead ? 0 : f.gold / f.done, gain: 0 });
+    }
+    const odds = (sent + 5) / (expected + 5);
+    const perMin = (goldScale(economy.train) * 60000) / cache.msPerTick;
+    let spill = 0;
+    for (const k of known) {
+      const l = k.entry.level;
+      k.drag = k.pay * (trainsPerTick(l, levels + 1, units) - trainsPerTick(l, levels, units));
+      spill += k.drag;
+    }
+    for (const k of known) {
+      const l = k.entry.level;
+      const own =
+        k.pay * (trainsPerTick(l + 1, levels + 1, units) - trainsPerTick(l, levels, units));
+      k.gain = Math.max(0, odds * (own + spill - k.drag) * perMin);
+    }
+    return known.sort((a, b) => b.gain - a.gain);
+  }
+
+  // Four characters at most: 1.2M, 197k.
+  function fmtGold(n) {
+    if (n >= 9.95e6) return Math.round(n / 1e6) + "M";
+    if (n >= 999500) return (n / 1e6).toFixed(1).replace(".0", "") + "M";
+    if (n >= 500) return Math.round(n / 1e3) + "k";
+    return "0";
+  }
+  function fmtGain(n) {
+    const t = fmtGold(n);
+    return t === "0" ? t : "+" + t;
+  }
+
+  // Both, worked out once per tick.
+  const econView = { game: null, tick: -1, ports: null, factories: [] };
+  function economyView(cache) {
+    if (econView.game !== economy.game || econView.tick !== cache.tick) {
+      econView.game = economy.game;
+      econView.tick = cache.tick;
+      econView.ports = portGains(cache);
+      econView.factories = factoryGains(cache);
+    }
+    return econView;
+  }
+
+  // The toolbar's answer to "what do I upgrade next?".
+  function syncEconomyRows(cache) {
+    if (!profitsOn) return;
+    const measuring = "measuring…";
+    if (!cache.me) {
+      setEconRow(econPort, "Any port", "");
+      setEconRow(econFactory, "Best factory", "");
+      return;
+    }
+    const ports = economyView(cache).ports;
+    if (economy.ports.size === 0) setEconRow(econPort, "Ports", "none yet");
+    else if (!ports) setEconRow(econPort, "Any port", measuring);
+    else if (ports.best) setEconRow(econPort, "Best port", fmtGain(ports.best.gain));
+    else setEconRow(econPort, economy.ports.size > 1 ? "Any port" : "Your port", fmtGain(ports.typical));
+
+    const factories = economyView(cache).factories;
+    if (economy.factories.size === 0) setEconRow(econFactory, "Factories", "none yet");
+    else if (factories.length === 0) setEconRow(econFactory, "Best factory", measuring);
+    else setEconRow(econFactory, "Best factory", fmtGain(factories[0].gain));
+  }
+
+  // --- Where to build a port ---
+  // Coarse grid of the map's water, to measure routes around land.
+  const seaGrid = { game: null, cell: 0, cols: 0, rows: 0, water: null, dist: null, queue: null };
+
+  function buildSeaGrid(game, width, height) {
+    const cell = Math.max(2, Math.ceil(Math.sqrt((width * height) / 40000)));
+    const cols = Math.ceil(width / cell);
+    const rows = Math.ceil(height / cell);
+    const isWater =
+      typeof game.isWater === "function"
+        ? (ref) => game.isWater(ref)
+        : (ref) => !game.isLand(ref);
+    const water = new Uint8Array(cols * rows);
+    const step = Math.max(1, Math.floor(cell / 4));
+    for (let cy = 0; cy < rows; cy++) {
+      for (let cx = 0; cx < cols; cx++) {
+        let wet = 0;
+        let all = 0;
+        for (let y = cy * cell; y < Math.min(height, (cy + 1) * cell); y += step) {
+          for (let x = cx * cell; x < Math.min(width, (cx + 1) * cell); x += step) {
+            all++;
+            if (isWater(y * width + x)) wet++;
+          }
+        }
+        if (wet * 4 >= all) water[cy * cols + cx] = 1;
+      }
+    }
+    seaGrid.game = game;
+    seaGrid.cell = cell;
+    seaGrid.cols = cols;
+    seaGrid.rows = rows;
+    seaGrid.water = water;
+    seaGrid.dist = new Int32Array(cols * rows);
+    seaGrid.queue = new Int32Array(cols * rows);
+  }
+
+  // Closest water cell to a tile, within ~3 cells; -1 if there is none.
+  function waterCellNear(x, y) {
+    const { cols, rows, cell, water } = seaGrid;
+    const cx = Math.floor(x / cell);
+    const cy = Math.floor(y / cell);
+    for (let r = 0; r <= 3; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+          if (water[ny * cols + nx]) return ny * cols + nx;
+        }
+      }
+    }
+    return -1;
+  }
+
+  // Fills seaGrid.dist with cells travelled from (x, y); -1 = out of reach.
+  function measureSea(x, y) {
+    const { cols, rows, water, dist, queue } = seaGrid;
+    dist.fill(-1);
+    const start = waterCellNear(x, y);
+    if (start < 0) return false;
+    let head = 0;
+    let tail = 0;
+    dist[start] = 0;
+    queue[tail++] = start;
+    while (head < tail) {
+      const c = queue[head++];
+      const cx = c % cols;
+      const d = dist[c] + 1;
+      if (cx > 0 && water[c - 1] && dist[c - 1] < 0) (dist[c - 1] = d), (queue[tail++] = c - 1);
+      if (cx < cols - 1 && water[c + 1] && dist[c + 1] < 0) (dist[c + 1] = d), (queue[tail++] = c + 1);
+      if (c >= cols && water[c - cols] && dist[c - cols] < 0) (dist[c - cols] = d), (queue[tail++] = c - cols);
+      if (c < cols * (rows - 1) && water[c + cols] && dist[c + cols] < 0) (dist[c + cols] = d), (queue[tail++] = c + cols);
+    }
+    return true;
+  }
+
+  const manhattan = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  function portTrade(game) {
+    const cache = new Map();
+    // [can trade, friendly] for two player ids.
+    return function (a, b) {
+      const key = a < b ? a * 65536 + b : b * 65536 + a;
+      let v = cache.get(key);
+      if (v) return v;
+      v = [a !== b, false];
+      try {
+        const pa = game.playerBySmallID(a);
+        const pb = game.playerBySmallID(b);
+        if (typeof pa.hasEmbargo === "function" && pa.hasEmbargo(pb)) v[0] = false;
+        if (typeof pa.isFriendly === "function" && pa.isFriendly(pb)) v[1] = true;
+      } catch (_) {
+        /* treat as neutral */
+      }
+      cache.set(key, v);
+      return v;
+    };
+  }
+
+  // How the engine weighs trading partners for one port: by level, once more if
+  // it is among the closest third, once more if friendly, and neither bonus
+  // under 300 tiles.
+  function partnerWeights(port, ports, trade) {
+    const partners = [];
+    for (let i = 0; i < ports.length; i++) {
+      const q = ports[i];
+      if (q.ownerID === port.ownerID || !trade(port.ownerID, q.ownerID)[0]) continue;
+      partners.push({ port: q, d: manhattan(port, q), weight: 0 });
+    }
+    partners.sort((a, b) => a.d - b.d);
+    const close = Math.min(partners.length, Math.max(4, partners.length / 3));
+    let total = 0;
+    for (let i = 0; i < partners.length; i++) {
+      const p = partners[i];
+      let m = 1;
+      if (p.d >= 300) {
+        if (i < close) m++;
+        if (trade(port.ownerID, p.port.ownerID)[1]) m++;
+      }
+      p.weight = p.port.level * m;
+      total += p.weight;
+    }
+    return {
+      partners: partners,
+      total: total,
+      closeDist: partners.length > 0 ? partners[Math.max(0, Math.ceil(close) - 1)].d : Infinity,
+    };
+  }
+
+  // Trade gold/min the formulas give a port at `spot`, or null if no water is
+  // near. `ports` must not contain the spot itself.
+  function predictPortIncome(spot, ports, trade, levelsOf, weightsOf, ticksPerMin) {
+    if (!measureSea(spot.x, spot.y)) return null;
+    const { dist, cell } = seaGrid;
+    const reach = [];
+    for (let i = 0; i < ports.length; i++) {
+      const c = waterCellNear(ports[i].x, ports[i].y);
+      if (c >= 0 && dist[c] >= 0) reach.push({ port: ports[i], pay: tradeShipPay(dist[c] * cell) });
+    }
+    const pays = new Map(reach.map((r) => [r.port, r.pay]));
+    const mine = partnerWeights(spot, reach.map((r) => r.port), trade);
+    if (mine.total === 0) return { out: 0, visits: 0, partners: 0 };
+    const sea = economy.shipCount;
+    let out = 0;
+    let visits = 0;
+    for (const p of mine.partners) {
+      const pay = pays.get(p.port);
+      out += (p.weight / mine.total) * pay;
+      const theirs = weightsOf(p.port);
+      let m = 1;
+      if (p.d >= 300) {
+        if (p.d <= theirs.closeDist) m++;
+        if (trade(spot.ownerID, p.port.ownerID)[1]) m++;
+      }
+      const w = spot.level * m;
+      visits +=
+        launchesPerTick(p.port.level, levelsOf(p.port.ownerID), sea) *
+        (w / (spot.exists ? theirs.total : theirs.total + w)) *
+        pay;
+    }
+    out *= launchesPerTick(spot.level, levelsOf(spot.ownerID) + spot.level, sea);
+    return {
+      out: out * ticksPerMin,
+      visits: visits * ticksPerMin,
+      partners: mine.partners.length,
+    };
+  }
+
+  const portPlan = { game: null, tick: -1, trade: null, levels: null, weights: null, ports: null, scale: 1, spots: null };
+
+  // Everything about the other ports that doesn't depend on the cursor, redone
+  // every few seconds while a port is being placed.
+  function preparePortPlan(game, cache, intel) {
+    if (seaGrid.game !== game) buildSeaGrid(game, intel.width, intel.height);
+    if (portPlan.game === game && cache.tick >= portPlan.tick && cache.tick - portPlan.tick < 50) return;
+    const ticksPerMin = 60000 / cache.msPerTick;
+    portPlan.game = game;
+    portPlan.tick = cache.tick;
+    portPlan.ports = intel.ports;
+    portPlan.trade = portTrade(game);
+    portPlan.spots = new Map();
+    const levels = new Map();
+    for (const p of intel.ports) levels.set(p.ownerID, (levels.get(p.ownerID) || 0) + p.level);
+    portPlan.levels = (id) => levels.get(id) || 0;
+    const weights = new Map();
+    portPlan.weights = function (p) {
+      let w = weights.get(p);
+      if (!w) weights.set(p, (w = partnerWeights(p, intel.ports, portPlan.trade)));
+      return w;
+    };
+    // Check the formulas against what up to four of your ports really earn.
+    let real = 0;
+    let guess = 0;
+    const known = Array.from(economy.ports.values())
+      .filter((p) => cache.tick - p.since >= ECON_WARMUP_MS / cache.msPerTick)
+      .sort((a, b) => b.levelTicks - a.levelTicks)
+      .slice(0, 4);
+    for (const p of known) {
+      const spot = { x: p.x, y: p.y, level: p.level, ownerID: cache.myId, exists: true };
+      const others = intel.ports.filter((q) => q.id !== p.id);
+      const levelsOf = (id) => portPlan.levels(id) - (id === cache.myId ? p.level : 0);
+      const g = predictPortIncome(spot, others, portPlan.trade, levelsOf, portPlan.weights, ticksPerMin);
+      if (!g) continue;
+      guess += g.out + g.visits;
+      real += (((p.out + p.in) * p.level) / Math.max(1, p.levelTicks)) * ticksPerMin;
+    }
+    const scale = goldScale(economy.trade);
+    portPlan.scale =
+      guess > 0 && real > 0 ? scale * Math.min(3, Math.max(0.2, real / guess)) : scale;
+  }
+
+  function evaluatePortPlacement(game, cache, intel, tx, ty) {
+    preparePortPlan(game, cache, intel);
+    const cellKey = Math.floor(ty / seaGrid.cell) * seaGrid.cols + Math.floor(tx / seaGrid.cell);
+    let g = portPlan.spots.get(cellKey);
+    if (g === undefined) {
+      g = predictPortIncome(
+        { x: tx, y: ty, level: 1, ownerID: cache.myId },
+        portPlan.ports,
+        portPlan.trade,
+        portPlan.levels,
+        portPlan.weights,
+        60000 / cache.msPerTick,
       );
-      t.stopsVisited++;
-      const factoryEntry =
-        t.factoryId != null ? economy.factories.get(t.factoryId) : null;
-      if (factoryEntry) addProfitIncome(factoryEntry, g, tickNow, windowTicks);
-      if (station.type === "Port") {
-        const portEntry = economy.ports.get(station.id);
-        if (portEntry) addProfitIncome(portEntry, g, tickNow, windowTicks);
-      }
+      portPlan.spots.set(cellKey, g);
     }
-    for (const id of Array.from(economy.trains.keys())) {
-      if (!activeTrains.has(id)) economy.trains.delete(id);
+    if (!g) return { text: "Port: no water here", detail: "", state: "warn" };
+    if (g.partners === 0) {
+      return {
+        text: "Port: nobody to trade with",
+        detail: "No foreign port can be reached by sea",
+        state: "warn",
+      };
     }
+    // A new port also takes some trade from the ones you have.
+    const gains = economyView(cache).ports;
+    const gold = Math.max(
+      0,
+      (g.out + g.visits * (1 - economy.visitShare)) * portPlan.scale + (gains ? gains.drag : 0),
+    );
+    const text = "Port here: " + fmtGain(gold) + "/min";
+    if (!gains) {
+      return { text: text, detail: "Trades with " + plural(g.partners, "foreign port"), state: "info" };
+    }
+    const upgrade = gains.best ? gains.best.gain : gains.typical;
+    const better = gold >= upgrade * 0.95;
+    return {
+      text: text,
+      detail: (better ? "Upgrading a port adds " : "Upgrading a port adds more: ") + fmtGain(upgrade),
+      state: better ? "ok" : "warn",
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -2619,29 +3162,6 @@
       text: cover > 0 ? "Silo: under " + plural(cover, "friendly SAM") : "Silo: no SAM cover",
       detail: enemyDist === null ? "" : "Nearest enemy ~" + enemyDist + " tiles away",
       state: cover > 0 ? "ok" : "warn",
-    };
-  }
-
-  function evaluatePortPlacement(game, cache, intel, tx, ty) {
-    let ships = 0;
-    for (let i = 0; i < intel.tradeShips.length; i++) {
-      const s = intel.tradeShips[i];
-      const dx = s.x - tx;
-      const dy = s.y - ty;
-      if (dx * dx + dy * dy <= 60 * 60) ships++;
-    }
-    let foreignPorts = 0;
-    for (let i = 0; i < intel.ports.length; i++) {
-      const p = intel.ports[i];
-      if (p.ownerID === cache.myId) continue;
-      const dx = p.x - tx;
-      const dy = p.y - ty;
-      if (dx * dx + dy * dy <= 100 * 100) foreignPorts++;
-    }
-    return {
-      text: "Port: " + plural(ships, "trade ship") + " nearby",
-      detail: plural(foreignPorts, "foreign port") + " within 100 tiles",
-      state: "info",
     };
   }
 
@@ -3440,8 +3960,8 @@
     if (typeof ctx.setLineDash === "function") ctx.setLineDash(dash || []);
   }
 
-  function drawLabel(ctx, text, x, y, color) {
-    ctx.font = "600 11px ui-sans-serif, system-ui, -apple-system, sans-serif";
+  function drawLabel(ctx, text, x, y, color, font) {
+    ctx.font = (font || "600 11px") + " ui-sans-serif, system-ui, -apple-system, sans-serif";
     ctx.textAlign = "center";
     ctx.lineWidth = 3;
     ctx.lineJoin = "round"; // mitred outlines grow spikes on sharp letters
@@ -3819,27 +4339,63 @@
     }
   }
 
-  // Port / factory profitability labels: rolling gold/min over the last 30 s.
-  function drawProfits(ctx, cache, origin, scale, cssW, cssH) {
-    const tickNow = cache.tick;
-    let drawn = 0;
-    function drawEntry(entry, kind) {
-      if (drawn >= 60) return;
-      const sx = origin.x + entry.x * scale;
-      const sy = origin.y + entry.y * scale;
-      if (sx < -90 || sy < -40 || sx > cssW + 90 || sy > cssH + 30) return;
-      const rate = profitRatePerMin(entry, tickNow, cache.msPerTick);
-      drawLabel(
-        ctx,
-        kind + " L" + entry.level + " · " + fmtProfitRate(rate),
-        sx,
-        sy - 18,
-        profitColor(rate),
-      );
-      drawn++;
+  // Radius of the game's port and factory icons in CSS px (StructurePass). At
+  // DOTS_ZOOM and below, in device px per tile, the game draws them as dots.
+  const DOTS_ZOOM = 1.2;
+  function structureIcon(scale, dpr) {
+    const zoom = scale * dpr;
+    const dots = zoom <= DOTS_ZOOM;
+    const size = dots ? 0.3 : zoom >= 7 ? zoom / 7 : Math.min(1, zoom / 3);
+    return { radius: (29 * size) / dpr, dots: dots };
+  }
+
+  // Gold/min under your ports and factories, only where there is something to
+  // do: ports losing ships (red), a port worth upgrading over the others, and
+  // what one more level adds at each factory. The game draws the level number
+  // above the icon, so these go below it.
+  function drawEconomy(ctx, cache, origin, scale, dpr, cssW, cssH) {
+    const icon = structureIcon(scale, Math.min(dpr, 2)); // the game caps it at 2
+    const view = economyView(cache);
+    const taken = [];
+    // Labels never overlap: the first one placed wins. True if it was drawn.
+    function put(entry, text, color) {
+      const x = origin.x + (entry.x + 0.5) * scale;
+      const y = origin.y + (entry.y + 0.5) * scale + icon.radius + 13;
+      if (x < -20 || y < -10 || x > cssW + 20 || y > cssH + 20) return false;
+      const half = text.length * 4 + 2;
+      for (let i = 0; i < taken.length; i++) {
+        const t = taken[i];
+        if (Math.abs(t.x - x) < t.half + half && Math.abs(t.y - y) < 14) return false;
+      }
+      taken.push({ x: x, y: y, half: half });
+      drawLabel(ctx, text, x, y, color, "700 13px");
+      return true;
     }
-    for (const e of economy.ports.values()) drawEntry(e, "Port");
-    for (const e of economy.factories.values()) drawEntry(e, "Factory");
+
+    // The toolbar names this port, so its number must not be the one that gives way.
+    const best = view.ports && view.ports.best;
+    if (best) put(best.entry, fmtGain(best.gain), COLORS.goldBest);
+
+    const losing = [];
+    for (const p of economy.ports.values()) {
+      const loss = portLoss(p);
+      if (loss >= 500) losing.push({ entry: p, loss: loss });
+    }
+    losing.sort((a, b) => b.loss - a.loss);
+    for (const l of losing) put(l.entry, "−" + fmtGold(l.loss), COLORS.goldLost);
+
+    const top = view.factories.length > 0 ? view.factories[0].gain : 0;
+    let shown = 0;
+    for (const f of view.factories) {
+      if (icon.dots && (shown >= 3 || f.gain <= 0)) break;
+      const color =
+        f.gain >= top * 0.75 && f.gain > 0
+          ? COLORS.goldBest
+          : f.gain >= top * 0.25 && f.gain > 0
+            ? COLORS.goldSome
+            : COLORS.goldNone;
+      if (put(f.entry, fmtGain(f.gain), color)) shown++;
+    }
   }
 
   function drawWeakMarkers(ctx, intel, origin, scale, cssW, cssH) {
@@ -4055,6 +4611,7 @@
     }
     trackHover(game, cache, intel, cursor);
     syncActions(game, cache, intel);
+    syncEconomyRows(cache);
     const ghost = getGhostStructure();
     const betray = shiftDown || betrayPinned;
 
@@ -4122,7 +4679,7 @@
       drawTradeShips(overlayCtx, game, cache, intel, origin, scale, cssW, cssH);
     }
     if (profitsOn) {
-      drawProfits(overlayCtx, cache, origin, scale, cssW, cssH);
+      drawEconomy(overlayCtx, cache, origin, scale, dpr, cssW, cssH);
     }
 
     // Hovered enemy transport: ring + "[Alt+X] intercept" label.
